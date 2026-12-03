@@ -26,6 +26,7 @@ import threading
 import time
 import webbrowser
 from collections import Counter
+from dataclasses import replace
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
@@ -39,9 +40,17 @@ from send2trash import send2trash
 
 from . import coverage
 from . import photos as photo_folder
-from .config import PHOTOS_SLUG, Config, Layout, compute_layout, save_values
+from .config import (
+    PHOTOS_SLUG,
+    Config,
+    Layout,
+    Source,
+    compute_layout,
+    save_sources_enabled,
+    save_values,
+)
 from .imaging import lab_to_rgb
-from .index import index_path, load_index
+from .index import TileIndex, index_path, load_index
 from .jobs import JobBusy, JobRunner
 from .matching import Assignment, Target, assign, load_target
 from .prepare import (
@@ -159,7 +168,12 @@ class Session:
         # size: matching and the preview only need the tiles' colours and aspect,
         # so that works live; only the full render needs tiles at the new pixel size.
         self.layout = self.cfg.layout()
-        self.index = load_index(self.cfg, (self.layout.tile_w_px, self.layout.tile_h_px))
+        # Every source, switched-off films included: the page switches films on and
+        # off live, by matching on a subset of this index (``mosaic``).
+        self.index = load_index(
+            self.cfg, (self.layout.tile_w_px, self.layout.tile_h_px), self.cfg.sources()
+        )
+        self._subsets: dict[frozenset[str], tuple[TileIndex, np.ndarray]] = {}
         self._thumbs: dict[tuple[int, int], Thumbnails] = {}
         self._targets: dict[tuple[tuple[str, int], Layout], Target] = {}
         self._last: tuple[tuple, Assignment] | None = None
@@ -340,7 +354,8 @@ class Session:
             raise ValueError(f"{layout.cells} cells is more than the page can preview")
         return layout
 
-    def describe(self, layout: Layout) -> dict[str, Any]:
+    def describe(self, layout: Layout, films: frozenset[str] | None = None) -> dict[str, Any]:
+        """The grid for the page; the dpi limits count only the films in the mosaic."""
         L = layout
         return {
             "lines": [
@@ -350,13 +365,17 @@ class Session:
             "cells": L.cells,
             # Tiles are cut for one pixel size; another one needs prepare + index.
             "needs_prepare": (L.tile_w_px, L.tile_h_px) != tuple(self.index.tile_size),
-            **self.sharpness(L),
+            **self.sharpness(L, self.parse_films(None) if films is None else films),
         }
 
-    def sharpness(self, layout: Layout) -> dict[str, Any]:
-        """Up to which dpi the films' picture areas give tiles without upscaling."""
+    def sharpness(self, layout: Layout, films: frozenset[str]) -> dict[str, Any]:
+        """Up to which dpi the picture areas of the films in the mosaic stay sharp."""
         size = (layout.tile_w_px, layout.tile_h_px)
-        factors = {name: upscale_factor(crop, size) for name, crop in self.pictures.values()}
+        factors = {
+            name: upscale_factor(crop, size)
+            for slug, (name, crop) in self.pictures.items()
+            if slug in films or slug == PHOTOS_SLUG
+        }
         return {
             "sharp_dpi": int(layout.dpi / max(factors.values())) if factors else None,
             # Per film, by slug: the filter table lists each film's own limit.
@@ -415,6 +434,7 @@ class Session:
             "targets": list(self.target_choices()),
             "target_dir": str(self.target_dir),
             "photos": self.photos_state(),
+            "films": self.films_state(),
             "saved_target": self.saved_target,
             "render": {
                 "max_uses_per_tile": r["max_uses_per_tile"] or None,
@@ -433,7 +453,55 @@ class Session:
             **self.job_status(),
         }
 
-    # ---------------------------------------------------------------- matching
+    # -------------------------------------------------------------------- films
+
+    def film_sources(self) -> list[Source]:
+        return [src for src in self.cfg.sources() if not src.is_photos]
+
+    def films_state(self) -> list[dict[str, Any]]:
+        """Every film of the library, whether config.yaml puts it into the mosaic,
+        and how many of its tiles are loaded (0: not indexed yet)."""
+        loaded = Counter(self.index.slugs)
+        return [
+            {"slug": src.slug, "name": src.name, "enabled": src.enabled, "tiles": loaded[src.slug]}
+            for src in self.film_sources()
+        ]
+
+    def parse_films(self, body: dict[str, Any] | None) -> frozenset[str]:
+        """The films a request puts into the mosaic; without a choice, the config's.
+
+        A request may name only some films: the others keep their saved state.
+        """
+        films = {src.slug: src.enabled for src in self.film_sources()}
+        if body is not None:
+            if not isinstance(body, dict):
+                raise ValueError("films must map a film to true or false")
+            for slug, on in body.items():
+                if slug not in films:
+                    raise ValueError(f"unknown film {slug!r}")
+                films[slug] = _bool(on, f"film {slug}")
+        return frozenset(slug for slug, on in films.items() if on)
+
+    def mosaic(self, films: frozenset[str]) -> tuple[TileIndex, np.ndarray]:
+        """The loaded tiles of these films (and of the photos, when loaded), with
+        each tile's position in the full index, where the thumbnails are kept."""
+        if films not in self._subsets:
+            slugs = set(films) | ({PHOTOS_SLUG} & set(self.sources))
+            part, ids = self.index.subset(slugs)
+            if not len(part):
+                raise ValueError("no tiles left for the mosaic: switch on at least one film")
+            if len(self._subsets) >= 4:
+                self._subsets.pop(next(iter(self._subsets)))
+            self._subsets[films] = (part, ids)
+        return self._subsets[films]
+
+    def film_use(self, a: Assignment) -> dict[str, dict[str, int]]:
+        """Per source, the distinct tiles an assignment uses and the cells they fill."""
+        slugs = np.array(self.index.slugs, dtype=object)
+        chosen = a.tiles.reshape(-1)
+        cells = Counter(slugs[chosen].tolist())
+        tiles = Counter(slugs[np.unique(chosen)].tolist())
+        return {slug: {"tiles": tiles[slug], "cells": n} for slug, n in cells.items()}
 
     # ------------------------------------------------------------------- photos
 
@@ -491,22 +559,26 @@ class Session:
     def match(self, body: dict[str, Any]) -> dict[str, Any]:
         s = self.parse_render(body)
         layout = self.layout_for(self.parse_wallpaper(body.get("wallpaper")))
+        films = self.parse_films(body.get("films"))
         with self.lock:
             target = self.target(s["target"], layout)
+            library, ids = self.mosaic(films)
             t0 = time.monotonic()
-            key = (self._target_key(s["target"]), layout, s["max_uses_per_tile"],
+            key = (self._target_key(s["target"]), layout, films, s["max_uses_per_tile"],
                    s["min_distance_cells"], s["candidates"], s["seed"])  # fmt: skip
             if self._last and self._last[0] == key:
                 a = self._last[1]
             else:
                 a = assign(
                     target,
-                    self.index,
+                    library,
                     s["max_uses_per_tile"],
                     s["min_distance_cells"],
                     s["candidates"],
                     s["seed"],
                 )
+                # Back to positions in the full index, which the thumbnails use.
+                a = replace(a, tiles=ids[a.tiles])
                 self._last = (key, a)
             t1 = time.monotonic()
             preview = render_preview(layout, target, a, self.thumbs(layout), s["tint"])
@@ -532,11 +604,12 @@ class Session:
             groups = coverage.gaps(target, a.best_delta, bad)[: int(ccfg["top_gaps"])]
             uses = a.uses()
             total = a.delta.size
+            used = self.film_use(a)
             return {
                 "version": self.version,
-                "layout": self.describe(layout),
+                "layout": self.describe(layout, films),
                 "summary": {
-                    "library": len(self.index),
+                    "library": len(library),
                     "tiles_used": int((uses > 0).sum()),
                     "max_uses": int(uses.max()),
                     "limit_requested": s["max_uses_per_tile"],
@@ -553,6 +626,8 @@ class Session:
                     "seconds_match": round(t1 - t0, 2),
                     "seconds_preview": round(t2 - t1, 2),
                 },
+                # Per source: how many of its tiles the mosaic places, in how many cells.
+                "films": used,
                 "gaps": [
                     {
                         "name": n,
@@ -649,6 +724,10 @@ class Session:
         f = self.parse_filters(body.get("filters") or {})
         wp = self.parse_wallpaper(body.get("wallpaper"))
         photos = self.parse_photos(body.get("photos"))
+        films = self.parse_films(body.get("films"))
+        if body.get("films") is not None:
+            with self.lock:
+                self.mosaic(films)  # refuses a mosaic without tiles
         layout = self.layout_for(wp)
         target = self.target_choices().get(r["target"])
         if target is None:
@@ -662,6 +741,11 @@ class Session:
             updates["photos.enabled"] = photos
         with self.lock:
             changed = save_values(self.config_path, updates)
+            if body.get("films") is not None:
+                changed += save_sources_enabled(
+                    self.config_path,
+                    {src.slug: src.slug in films for src in self.film_sources()},
+                )
             self.cfg = Config.load(self.config_path)
         return {
             "changed": changed,

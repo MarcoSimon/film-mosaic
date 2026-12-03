@@ -54,8 +54,8 @@ uv run mosaic ui                        #    tune the settings with a live previ
 uv run mosaic ui                        # opens http://127.0.0.1:8765/ in the browser
 ```
 
-A local page with the wallpaper size and print resolution, the switch for your own
-photos, the matching and render settings (target image, use limit incl.
+A local page with the wallpaper size and print resolution, a switch per film and
+one for your own photos, the matching and render settings (target image, use limit incl.
 unlimited, minimum distance, candidates, tint, seed) and the `prepare` filters.
 
 The mosaic always has the wallpaper's format; the target is cropped centrally to
@@ -136,6 +136,30 @@ uv run mosaic render
 Per film, any `extract` setting can be overridden (`skip_end_s` for end credits,
 `deinterlace: true` for TV recordings), and `crop` set by hand if the black-bar
 detection gets it wrong.
+
+### Leaving a film out
+
+One library can serve several wallpapers: a children's room without the horror
+films, a mosaic of nothing but home videos. In the settings page, *Sources →
+Films* sums up how many films are in the mosaic; **Choose …** opens a panel
+above the preview with every film, a search field and All/None buttons that act
+on the films the search shows. Each film says how many of its tiles the current
+mosaic uses and in how many cells, which points out the films that add little.
+The preview leaves a switched-off film out at once; **Save** writes
+`enabled: false` to its entry in `config.yaml`, so `mosaic render` and
+`mosaic coverage` leave it out too:
+
+```yaml
+sources:
+  - name: Night of the Living Dead
+    path: ~/Videos/notld.mp4
+    enabled: false
+```
+
+A switched-off film stays in the library. `extract`, `prepare` and `index` keep
+working on it, so its tiles always fit the current wallpaper and switching it on
+again needs no step at all; it only costs `prepare` the time for its tiles. At
+least one film (or the photo folder) has to stay on.
 
 ### Your own photos
 

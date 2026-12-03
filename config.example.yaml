@@ -27,6 +27,7 @@ sources:
     # deinterlace: true         # TV recordings
     # skip_end_s: 420           # cut the end credits
     # crop: auto                # auto | none | [x, y, w, h] in frame pixels
+    # enabled: false            # leave it out of the mosaic; its tiles stay prepared
 
 photos:
   # Use the photos in paths.photos_dir as one more source, named "Photos".

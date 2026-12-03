@@ -94,8 +94,21 @@ specific to this project and wins wherever the two differ.
   README promises them.
 - **Switching the photos changes the sources, not an index file.** After
   `index` the session reloads when `cfg.sources()` differs from
-  `Session.sources` as well as when an index file changed; a new switch of the
-  same kind (single films) needs the same check.
+  `Session.sources` as well as when an index file changed.
+- **A switched-off film (`enabled: false`) is in the library, not the mosaic.**
+  `cfg.sources()` returns every source and feeds `extract`, `prepare` and
+  `index`; `cfg.mosaic_sources()` drops the switched-off films and is what
+  `load_index` uses by default, so `render`, `coverage` and the tile summary
+  leave them out. The UI instead loads the index of *every* source and switches
+  films live: `Session.mosaic` cuts a subset (`TileIndex.subset`), `assign` runs
+  on it and its tile numbers are mapped back to the full index, where the
+  thumbnails are kept; the last match is keyed by the set of films. A film
+  switch therefore needs no reload. The page keeps the choice in its own
+  `filmOn` and shows it in a panel built for a hundred films (search,
+  All/None on the shown ones, per-film use from `match`'s `films`); the panel
+  is rebuilt only on open, search and All/None, so a click keeps focus. Unlike the films, the photo switch is still
+  not live, because the photos are only cut when switched on.
+  `config.save_sources_enabled` writes the switch, again with ruamel.yaml.
 - **libvips stores resolution in pixels per mm**, not dpi (`render.open_canvas`
   divides by 25.4). `tiffsave(resunit="inch")` converts on write.
 - **Scene detection that finds nothing makes ffmpeg exit non-zero** ("Could not
