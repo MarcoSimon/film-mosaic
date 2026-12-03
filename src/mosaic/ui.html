@@ -90,6 +90,7 @@
   th:first-child, td:first-child { text-align: left; }
   th { font-size: 12px; color: var(--muted); font-weight: 500; }
   .up { color: var(--ok); } .down { color: var(--warn); }
+  .foldbtn { padding: 3px 10px; font-size: 12px; }
   .gaps { display: grid; gap: 6px; }
   .gap { display: flex; align-items: center; gap: 10px; background: var(--panel);
          border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; }
@@ -558,19 +559,48 @@ function filmLimit(m) {
   return ` · ${typical}up to ${m.max_tile.join(" × ")} px${dpi}`;
 }
 
+// The table keeps the rows that matter in view however many films there are:
+// the photos and the films whose usable set these values change, the largest
+// change first, then the total. The unchanged films fold away behind one row
+// that expands in place, unless fewer than FOLD_MIN of them would go, which
+// would save no space. A switched-off film is still prepared, so it stays in
+// the table, marked "off".
+const FOLD_MIN = 3;
+let filtersExpanded = false;
+function filterRow(m) {
+  const off = m.kind !== "photos" && filmOn[m.slug] === false ? " · off" : "";
+  return `<tr><td>${esc(m.film)} <span class="muted small">${m.frames} ${m.kind === "photos" ? "photos" : "frames"}${off}${filmLimit(m)}</span></td>` +
+    REASONS.map((r) => { const n = m.new[r] || 0, o = m.now[r] || 0;
+      return `<td>${n}${delta(n, o)}</td>`; }).join("") + "</tr>";
+}
+
 function showFilters(f) {
   lastFilters = f;
   const films = f.films;
   let head = "<tr><th>Film</th>" + REASONS.map((r) => `<th>${r === "ok" ? "usable" : r.replace("_", " ")}</th>`).join("") + "</tr>";
-  const rows = films.map((m) => `<tr><td>${esc(m.film)} <span class="muted small">${m.frames} ${m.kind === "photos" ? "photos" : "frames"}${filmLimit(m)}</span></td>` +
-    REASONS.map((r) => { const n = m.new[r] || 0, o = m.now[r] || 0;
-      return `<td>${n}${delta(n, o)}</td>`; }).join("") + "</tr>");
+  const keep = (m) => m.kind === "photos" || m.changed > 0;
+  const shown = films.filter(keep).sort((a, b) => b.changed - a.changed);
+  let rest = films.filter((m) => !keep(m));
+  if (rest.length < FOLD_MIN) { shown.push(...rest); rest = []; }
+  const rows = shown.map(filterRow);
+  if (rest.length) {
+    if (filtersExpanded) rows.push(...rest.map(filterRow));
+    const all = films.filter((m) => m.kind !== "photos").length;
+    const n = rest.length, what = `${n} film${n === 1 ? "" : "s"} these values leave unchanged`;
+    rows.push(`<tr><td colspan="${REASONS.length + 1}"><button type="button" class="foldbtn" id="filterfold"
+      aria-expanded="${filtersExpanded}">${filtersExpanded ? `Hide the ${what}` : `Show all ${all} films · ${what}`}</button></td></tr>`);
+  }
   if (films.length > 1) {
     const tot = (key, r) => films.reduce((a, m) => a + (m[key][r] || 0), 0);
     rows.push("<tr><td><b>All films</b></td>" + REASONS.map((r) =>
       `<td><b>${tot("new", r)}</b>${delta(tot("new", r), tot("now", r))}</td>`).join("") + "</tr>");
   }
   $("filtertable").innerHTML = head + rows.join("");
+  if ($("filterfold")) $("filterfold").addEventListener("click", () => {
+    filtersExpanded = !filtersExpanded;
+    showFilters(lastFilters);
+    $("filterfold").focus();
+  });
   const nr = films.reduce((a, m) => a + m.newly_rejected, 0), nk = films.reduce((a, m) => a + m.newly_kept, 0);
   $("filternote").innerHTML = f.needs_prepare
     ? `<p class="note">These values change ${nr} usable tiles into rejected and ${nk} rejected into usable.
@@ -870,7 +900,7 @@ function showFilmPanel() {
     || '<div class="muted">No film matches the search.</div>';
   for (const b of $("fgrid").querySelectorAll("input")) b.addEventListener("change", () => {
     filmOn[b.dataset.slug] = b.checked; $("fnote").textContent = "";
-    showFilmSummary(); refreshFilmPanel(); updateMatch(); });
+    showFilmSummary(); refreshFilmPanel(); refreshFilterTable(); updateMatch(); });
   refreshFilmPanel();
 }
 
@@ -901,7 +931,9 @@ function setShownFilms(on) {
   filmsChanged();
 }
 
-function filmsChanged() { showFilms(); updateMatch(); }
+function filmsChanged() { showFilms(); refreshFilterTable(); updateMatch(); }
+// The filter table marks switched-off films.
+function refreshFilterTable() { if (lastFilters) showFilters(lastFilters); }
 
 function openFilms() {
   closeGallery();
