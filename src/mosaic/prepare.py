@@ -50,6 +50,14 @@ def upscale_factor(crop: tuple[int, ...] | list[int], size: tuple[int, int]) -> 
     return size[0] / usable_w
 
 
+def max_tile_size(crop: tuple[int, ...] | list[int], aspect: float) -> tuple[int, int]:
+    """The largest tile of ``aspect`` that the picture area ``crop`` (x, y, w, h)
+    fills without upscaling: the centre crop ``cover`` takes from it."""
+    w, h = crop[2], crop[3]
+    usable_w = min(w, h * aspect)
+    return int(usable_w), int(usable_w / aspect)
+
+
 def detect_crop(
     frames: list[Path], luma_threshold: float, margin: int, active_share: float = 0.05
 ) -> tuple[int, int, int, int]:

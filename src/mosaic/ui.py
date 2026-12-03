@@ -46,6 +46,7 @@ from .matching import Assignment, Target, assign, load_target
 from .prepare import (
     TILES_CSV,
     UPSCALE_TOLERANCE,
+    max_tile_size,
     read_tiles,
     reject_reasons,
     row_metrics,
@@ -545,6 +546,10 @@ class Session:
                 {
                     "film": rows[0]["film"] if rows else slug,
                     "frames": len(rows),
+                    # The largest tile the film's picture area gives without upscaling.
+                    "max_tile": list(max_tile_size(self.pictures[slug][1], self.cfg.aspect))
+                    if slug in self.pictures
+                    else None,
                     "now": dict(Counter(r or "ok" for r in old)),
                     "new": dict(Counter(r or "ok" for r in new)),
                     "newly_rejected": sum(bool(n) and not o for n, o in zip(new, old, strict=True)),

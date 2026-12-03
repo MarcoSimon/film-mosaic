@@ -506,7 +506,8 @@ function delta(n, o) {
 function showFilters(f) {
   const films = f.films;
   let head = "<tr><th>Film</th>" + REASONS.map((r) => `<th>${r === "ok" ? "usable" : r.replace("_", " ")}</th>`).join("") + "</tr>";
-  const rows = films.map((m) => `<tr><td>${esc(m.film)} <span class="muted small">${m.frames} frames</span></td>` +
+  const rows = films.map((m) => `<tr><td>${esc(m.film)} <span class="muted small">${m.frames} frames` +
+    (m.max_tile ? ` · up to ${m.max_tile.join(" × ")} px` : "") + `</span></td>` +
     REASONS.map((r) => { const n = m.new[r] || 0, o = m.now[r] || 0;
       return `<td>${n}${delta(n, o)}</td>`; }).join("") + "</tr>");
   if (films.length > 1) {

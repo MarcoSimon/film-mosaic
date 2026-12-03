@@ -141,6 +141,7 @@ def test_filters_recount_from_tiles_csv(server):
     assert status == 200 and not res["needs_prepare"]
     (film,) = res["films"]
     assert film["new"] == film["now"] and film["frames"] == 60
+    assert film["max_tile"] == [160, 90]  # the 160 x 90 picture area at 16:9
 
     status, body = call(base + "/api/filters", {**current, "min_mean_luma": 255})
     res = json.loads(body)
