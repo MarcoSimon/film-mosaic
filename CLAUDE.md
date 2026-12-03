@@ -147,6 +147,11 @@ specific to this project and wins wherever the two differ.
   filter or feature in `prepare`/`index` reaches it through those functions; do
   not copy logic into `scout.py`. Sharpness and dedupe are switched off there on
   purpose: they do not carry over to 160 px samples.
+- **`profile` adds no colour logic either.** Library films are counted from the
+  index's `mean_lab` (`index.load_index` with every source, switched-off films
+  included, as the UI does), candidates from `scout.sample_film` and the same
+  `index.mean_lab`; the names are `coverage.colour_name`. A change to how a
+  tile's mean colour is measured goes into `index.mean_lab` and reaches both.
 - **Heatmap labels say `dE`, not `ΔE`:** Pillow's built-in font has no Δ or ≥
   glyph. Terminal output keeps `ΔE`.
 

@@ -156,6 +156,71 @@ def cmd_scout(cfg: Config, args: argparse.Namespace) -> None:
                 print(f"sheet          {out / (r.path.stem + '.jpg')}")
 
 
+def cmd_profile(cfg: Config, args: argparse.Namespace) -> None:
+    import numpy as np
+
+    from .config import slugify
+    from .index import index_path, load_index, mean_lab
+    from .profile import Profile, profile, report, save_bars
+    from .scout import sample_film
+
+    every = cfg.sources()
+    films, videos = [], []
+    for arg in args.films or []:
+        path = Path(arg).expanduser()
+        src = next((s for s in every if arg in (s.name, s.slug)), None)
+        if src is not None:
+            films.append(src)
+        elif path.is_file():
+            videos.append(path)
+        else:
+            raise SystemExit(f"{arg}: neither a source in the config nor a video file")
+    if not args.films:
+        films = every  # switched-off films included: they are in the library
+    films = list({s.slug: s for s in films}.values())  # named twice, shown once
+
+    profiles: list[Profile] = []
+    slugs: list[str] = []
+    indexed = [s for s in films if index_path(cfg, s.slug).exists()]
+    index = load_index(cfg, sources=indexed) if indexed else None
+    tile_slugs = np.array(index.slugs if index else [], dtype=object)
+    for src in films:
+        note = "switched off" if not src.enabled else ""
+        if src not in indexed:
+            p = Profile(src.name, 0, note=note, error="not indexed, run 'mosaic index'")
+        else:
+            assert index is not None
+            p = profile(src.name, index.mean_lab[tile_slugs == src.slug], note=note)
+        profiles.append(p)
+        slugs.append(src.slug)
+    if videos:
+        layout = cfg.layout()
+        for video in videos:
+            r = sample_film(
+                cfg, video, layout, args.samples, (args.skip_start, args.skip_end),
+                args.deinterlace,
+            )  # fmt: skip
+            if r.error:
+                p = Profile(video.name, 0, estimate=True, error=r.error)
+            else:
+                labs = np.array([mean_lab(np.asarray(s.tile)) for s in r.usable])
+                p = profile(video.name, labs.reshape(-1, 3), estimate=True)
+            profiles.append(p)
+            slugs.append(slugify(video.stem))
+    print(report(profiles, args.range, args.top))
+    print(
+        "\nShares count tiles by their mean colour: a film that has a colour range need not"
+        "\nmatch every cell of it, which is what 'scout' answers for a target. Tiles come from"
+        "\nscene changes, so a setting with many short cuts weighs more."
+    )
+    if any(p.estimate for p in profiles):
+        print("(*) estimated from samples taken like 'scout' does, not from extracted tiles.")
+    if args.image:
+        out = (cfg.resolve(args.out) if args.out else cfg.output_dir) / "profile"
+        for path in save_bars(profiles, out, slugs):
+            print(f"bars           {path}")
+
+
 def cmd_ui(cfg: Config, args: argparse.Namespace) -> None:
     from .ui import serve
 
@@ -235,6 +300,29 @@ def build_parser() -> argparse.ArgumentParser:
         "--sheet", action="store_true", help="save the most helpful samples to <out>/scout/"
     )
     sp.set_defaults(func=cmd_scout)
+
+    sp = sub.add_parser("profile", help="which colour ranges each film supplies, no target")
+    sp.add_argument(
+        "films",
+        nargs="*",
+        help="films of the library (name or slug) or video files to estimate from samples; "
+        "default: the whole library",
+    )
+    sp.add_argument(
+        "--range",
+        action="append",
+        help="rank by the share of colour ranges containing this word, e.g. green; repeatable",
+    )
+    sp.add_argument("--top", type=int, default=6, help="colour ranges shown per film")
+    sp.add_argument(
+        "--samples", type=int, default=200, help="frames sampled per video (default: %(default)s)"
+    )
+    sp.add_argument("--skip-start", type=float, help="seconds left out at a video's start")
+    sp.add_argument("--skip-end", type=float, help="seconds left out at a video's end")
+    sp.add_argument("--deinterlace", action="store_true", help="for interlaced TV recordings")
+    sp.add_argument("--image", action="store_true", help="save a bar per film to <out>/profile/")
+    sp.add_argument("--out", help="output directory (overrides paths.output_dir)")
+    sp.set_defaults(func=cmd_profile)
 
     sp = sub.add_parser("ui", help="local web page to tune the settings with a live preview")
     sp.add_argument("--port", type=int, default=8765, help="(default: %(default)s, 0 = any)")

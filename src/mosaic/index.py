@@ -50,11 +50,15 @@ class TileIndex:
         return part, ids
 
 
+def mean_lab(rgb: np.ndarray) -> np.ndarray:
+    """The Lab colour of a tile's mean RGB: what the index stores as ``mean_lab``."""
+    return rgb_to_lab(rgb.reshape(-1, 3).mean(axis=0, keepdims=True).round())[0]
+
+
 def _features(path: Path, grid: int) -> tuple[np.ndarray, np.ndarray]:
     with Image.open(path) as im:
         rgb = np.asarray(im.convert("RGB"))
-    mean = rgb_to_lab(rgb.reshape(-1, 3).mean(axis=0, keepdims=True).round())[0]
-    return grid_features(rgb, grid), mean
+    return grid_features(rgb, grid), mean_lab(rgb)
 
 
 def _fingerprint(cfg: Config, slug: str, grid: int, files: list[str]) -> str:
