@@ -105,8 +105,11 @@ def build_source(cfg: Config, source: Source, force: bool = False) -> int:
         np.stack([m for _, m in res]).astype(np.float32) if res else np.zeros((0, 3), np.float32)
     )
     cfg.index_dir.mkdir(parents=True, exist_ok=True)
+    # Written beside and renamed into place: a running settings page reloads when an
+    # index file changes, and must never read one halfway through.
+    part = out.with_name(out.stem + ".part.npz")
     np.savez(
-        out,
+        part,
         features=feats,
         mean_lab=means,
         files=np.array([r["file"] for r in ok]),
@@ -117,6 +120,7 @@ def build_source(cfg: Config, source: Source, force: bool = False) -> int:
         tile_size=np.array([meta["tile_w_px"], meta["tile_h_px"]]),
         fingerprint=np.array(fp),
     )
+    os.replace(part, out)
     print(f"[{source.slug}] indexed {len(ok)} tiles -> {out}")
     return len(ok)
 

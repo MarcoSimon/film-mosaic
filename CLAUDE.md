@@ -81,6 +81,13 @@ specific to this project and wins wherever the two differ.
   (`Session.reload`) when the index files changed or the library was broken,
   and bumps `generation`, which tells the page to refresh. A new step that
   changes tiles or the index must go through the same path.
+- **The command line changes the library behind the UI's back** (a new film
+  only comes through `extract`). `Session.refresh` compares the sources in
+  `config.yaml` and the index files' mtimes with `Session._seen` and reloads;
+  `GET /api/job`, which the page asks every 5 s and on focus, and `state()` call
+  it. The page's own saves and jobs update `_seen`, so they never count as
+  outside changes. `build_source` writes the index to `*.part.npz` and renames
+  it, so a reload never reads one half written; keep any new index write atomic.
 - **Deleting a target goes through `send2trash`**, never `unlink`, and refuses
   the target `config.yaml` names. Tests replace `mosaic.ui.send2trash` (fixture
   `trash`): a test run must not fill the real Trash. The target caches are keyed

@@ -109,7 +109,8 @@ page asks first and names the reason; while `prepare` and `index` run, the
 preview pauses, and it picks up the new library by itself afterwards. A
 cancelled or failed `prepare` leaves the preview paused until the next Save and
 apply. A job can be cancelled like Ctrl-C on the command line; `extract` (new
-films) stays on the command line. The server listens on 127.0.0.1 only; `--port`,
+films) stays on the command line, and an open page picks up what it adds (see
+[Adding a film](#adding-a-film)). The server listens on 127.0.0.1 only; `--port`,
 `--no-browser` and `--preview-width` change its defaults.
 
 ### Test on a small piece first
@@ -135,6 +136,13 @@ uv run mosaic prepare --film "Second Film"
 uv run mosaic index
 uv run mosaic render
 ```
+
+A settings page that is open meanwhile needs no restart: it checks every few
+seconds, and when it comes back into view, whether `config.yaml` lists other
+sources or `index` wrote an index file, and then loads the library again. The new
+film shows up once `index` has run for it. Do not run `prepare` on the command
+line for films the page shows: it replaces their tiles, and the preview misses
+them until `index` has run too.
 
 Per film, any `extract` setting can be overridden (`skip_end_s` for end credits,
 `deinterlace: true` for TV recordings), and `crop` set by hand if the black-bar

@@ -18,6 +18,7 @@ match, so everything that reads tiles answers 409 until the session has reloaded
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import io
 import json
@@ -25,6 +26,7 @@ import re
 import threading
 import time
 import webbrowser
+import zipfile
 from collections import Counter
 from dataclasses import replace
 from http import HTTPStatus
@@ -37,6 +39,7 @@ from urllib.parse import unquote, urlsplit
 import numpy as np
 from PIL import Image
 from send2trash import send2trash
+from yaml import YAMLError
 
 from . import coverage
 from . import photos as photo_folder
@@ -160,6 +163,9 @@ class Session:
         self.broken: str | None = None
         self.generation = 0  # counts reloads, so the page knows to refresh
         self._index_stamp = self.index_stamp()
+        # The library on disk as the session last saw it, to notice what the
+        # command line changes behind its back (``refresh``).
+        self._seen = (self.sources, self._index_stamp)
 
     def _load(self) -> None:
         """Config, index and tiles.csv from disk, with empty caches."""
@@ -200,20 +206,58 @@ class Session:
         with self.lock:
             try:
                 self._load()
-            except SystemExit as exc:  # load_index's way to say what is wrong
+            # SystemExit is load_index's way to say what is wrong; the others are an
+            # index file that is damaged, e.g. by a disk that ran full.
+            except (SystemExit, OSError, ValueError, zipfile.BadZipFile) as exc:
                 self.broken = f"the library could not be loaded: {exc}"
                 raise RuntimeError(self.broken) from exc
             self.broken = None
             self.generation += 1
             self._index_stamp = self.index_stamp()
+            self._seen = (self.sources, self._index_stamp)
 
-    def index_stamp(self) -> tuple[tuple[str, int], ...]:
+    def index_stamp(self, cfg: Config | None = None) -> tuple[tuple[str, int], ...]:
         """The modification times of the index files, to tell whether ``index`` wrote any."""
+        cfg = cfg or self.cfg
         stamps = []
-        for src in self.cfg.sources():
-            p = index_path(self.cfg, src.slug)
+        for src in cfg.sources():
+            p = index_path(cfg, src.slug)
             stamps.append((src.slug, p.stat().st_mtime_ns if p.exists() else 0))
         return tuple(stamps)
+
+    def disk_stamp(self) -> tuple[tuple[str, ...], tuple[tuple[str, int], ...]] | None:
+        """The sources config.yaml lists now and the times of their index files.
+
+        None while the config cannot be read, e.g. an editor halfway through saving it.
+        """
+        try:
+            cfg = Config.load(self.config_path)
+            return tuple(src.slug for src in cfg.sources()), self.index_stamp(cfg)
+        except (OSError, YAMLError, SystemExit):
+            return None
+
+    def refresh(self) -> bool:
+        """Load the library again if it changed outside the page; whether it did.
+
+        A new film goes through ``mosaic extract``, ``prepare`` and ``index`` on the
+        command line, which the page's jobs never see. Its new source in config.yaml
+        or the index file ``index`` writes tells the session to reload. Skipped while
+        a job runs: ``_after_step`` keeps up with those.
+        """
+        if not self._apply_lock.acquire(blocking=False):
+            return False  # a job is being started
+        try:
+            if self.jobs.running:
+                return False
+            stamp = self.disk_stamp()
+            if stamp is None or stamp == self._seen:
+                return False
+            self._seen = stamp  # a library that does not load is not tried again
+            with contextlib.suppress(RuntimeError):  # ``broken`` says why; the page shows it
+                self.reload()
+            return True
+        finally:
+            self._apply_lock.release()
 
     # ------------------------------------------------------------------ targets
 
@@ -419,6 +463,7 @@ class Session:
     # -------------------------------------------------------------------- state
 
     def state(self) -> dict[str, Any]:
+        self.refresh()
         r, p = self.cfg["render"], self.cfg["prepare"]
         L = self.layout_for(self.parse_wallpaper(None))
         current = self.cfg.resolve(r["target"]).name if r["target"] else None
@@ -735,6 +780,9 @@ class Session:
         updates = {RENDER_KEYS[k]: v for k, v in r.items() if k != "target"}
         updates[RENDER_KEYS["target"]] = self._config_value(target)
         updates.update({FILTER_KEYS[k]: v for k, v in f.items()})
+        # The page's own save is no change from outside: switching the photos on
+        # changes the sources, but the library follows at the next index.
+        outside = self.disk_stamp() != self._seen
         if body.get("wallpaper") is not None:
             updates.update({f"wallpaper.{k}": v for k, v in wp.items()})
         if body.get("photos") is not None:
@@ -747,6 +795,8 @@ class Session:
                     {src.slug: src.slug in films for src in self.film_sources()},
                 )
             self.cfg = Config.load(self.config_path)
+        if not outside:
+            self._seen = self.disk_stamp() or self._seen
         return {
             "changed": changed,
             "needs_prepare": bool(self.broken) or self.filters(f)["needs_prepare"],
@@ -828,6 +878,8 @@ class Session:
                 self.reload()
             elif not ok and self.index_stamp() != self._index_stamp:
                 self.broken = "index did not finish: run Save and apply again"
+            # What this index wrote is the page's own doing, not a change for ``refresh``.
+            self._seen = self.disk_stamp() or self._seen
         elif step == "render" and not ok:
             # The CLI leaves its 1 GB canvas behind when interrupted; the page cleans up.
             (self.cfg.work_dir / "render" / "canvas.raw").unlink(missing_ok=True)
@@ -881,6 +933,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/state":
                 return self._json(s.state())
             if path == "/api/job":
+                s.refresh()  # the page asks now and then, also without a job
                 return self._json(s.job_status())
             if path.startswith("/img/"):
                 data = s.images.get(path[5:])

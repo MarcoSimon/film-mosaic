@@ -706,6 +706,9 @@ async function init() {
   generation = state.generation;
   showJobStatus(state);
   if (job && job.state === "running") poll();
+  setInterval(checkLibrary, 5000);
+  document.addEventListener("visibilitychange", checkLibrary);
+  window.addEventListener("focus", checkLibrary);
   if (target) updateMatch();
   updateFilters();
 }
@@ -1041,6 +1044,14 @@ async function poll() {
   } finally { polling = false; }
 }
 
+// A film added on the command line (mosaic extract, prepare, index) changes the
+// library without a job of the page's. The server notices it when asked, so ask
+// now and then, and at once when the page comes back into view.
+async function checkLibrary() {
+  if (polling || document.hidden) return;
+  try { showJobStatus(await api("/api/job")); } catch (e) { /* server stopped: next time */ }
+}
+
 function showJobStatus(st) {
   job = st.job;
   const wasBusy = busy;
@@ -1058,7 +1069,16 @@ async function refreshLibrary() {
   const fresh = await api("/api/state");
   Object.assign(state, {library: fresh.library, tile_px: fresh.tile_px, photos: fresh.photos,
                         films: fresh.films});
-  showPhotos(); showFilms(); updateMatch(); updateFilters();
+  showPhotos(); showFilms(); keepFilmsSaved(); updateMatch(); updateFilters();
+}
+
+// A film the reload added or took away is no change the page has to save.
+function keepFilmsSaved() {
+  if (savedValues === null) return;
+  const saved = JSON.parse(savedValues), films = {};
+  for (const slug of Object.keys(filmOn)) films[slug] = slug in saved.films ? saved.films[slug] : filmOn[slug];
+  saved.films = films;
+  savedValues = JSON.stringify(saved);
 }
 
 function showJob(outputDir) {
