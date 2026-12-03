@@ -23,6 +23,8 @@ from typing import Any
 
 import yaml
 
+from . import fileops
+
 MM_PER_INCH = 25.4
 
 DEFAULTS: dict[str, Any] = {
@@ -593,7 +595,7 @@ def _dump(yaml_rt: Any, doc: Any, path: Path) -> None:
     tmp = path.with_name(path.name + ".tmp")
     with tmp.open("w", encoding="utf-8") as fh:
         yaml_rt.dump(doc, fh)
-    tmp.replace(path)
+    fileops.replace(tmp, path)
 
 
 def migrate_config(path: str | Path) -> None:
@@ -640,9 +642,9 @@ def migrate_config(path: str | Path) -> None:
         folder = (folder if folder.is_absolute() else path.parent / folder).resolve().parent
         if folder != (path.parent / "targets").resolve():
             try:
-                value = str(folder.relative_to(path.parent.resolve()))
+                value = folder.relative_to(path.parent.resolve()).as_posix()
             except ValueError:
-                value = str(folder)
+                value = folder.as_posix()
             if not isinstance(doc.get("paths"), dict):
                 doc["paths"] = CommentedMap()
             doc["paths"]["target_dir"] = value

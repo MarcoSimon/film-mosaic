@@ -27,7 +27,6 @@ import contextlib
 import hashlib
 import io
 import json
-import os
 import re
 import threading
 import time
@@ -47,7 +46,7 @@ from PIL import Image
 from send2trash import send2trash
 from yaml import YAMLError
 
-from . import coverage
+from . import coverage, fileops
 from . import photos as photo_folder
 from .config import (
     PHOTOS_SLUG,
@@ -378,8 +377,7 @@ class Session:
         with self._apply_lock:
             self._idle("rename a project")
             src, dst = project_path(self.cfg.base_dir, old), project_path(self.cfg.base_dir, new)
-            os.link(src, dst)  # fails rather than replace a file that appeared meanwhile
-            src.unlink()
+            fileops.move_new(src, dst)  # fails rather than replace a file that appeared meanwhile
             root = self.cfg.output_root
             if (root / old).is_dir() and not (root / new).exists():
                 (root / old).rename(root / new)
@@ -469,7 +467,7 @@ class Session:
             if not path.exists():
                 tmp = path.with_name(path.name + ".part")
                 tmp.write_bytes(data)
-                tmp.replace(path)
+                fileops.replace(tmp, path)
                 break
             if path.is_file() and hashlib.sha256(path.read_bytes()).digest() == digest:
                 break  # uploaded before
@@ -479,11 +477,12 @@ class Session:
                 "size": [w, h]}  # fmt: skip
 
     def _config_value(self, path: Path) -> str:
-        """A target path as the config should hold it: relative to the config if inside."""
+        """A path as the config should hold it: relative to the config if inside, and
+        with forward slashes, which every platform reads (Windows included)."""
         try:
-            return str(path.relative_to(self.cfg.base_dir))
+            return path.relative_to(self.cfg.base_dir).as_posix()
         except ValueError:
-            return str(path)
+            return path.as_posix()
 
     def _target_key(self, name: str) -> tuple[str, int]:
         """Name plus modification time: a file deleted and replaced under the same
@@ -632,7 +631,7 @@ class Session:
         return out
 
     def delete_target(self, body: dict[str, Any]) -> dict[str, Any]:
-        """Move a target image to the system trash, from where Finder can restore it.
+        """Move a target image to the system trash, from where it can be restored.
 
         A target any project names is refused: ``mosaic render`` would fail there.
         Its crop is dropped from every project that has one.

@@ -19,12 +19,36 @@ The defaults (4000 x 2500 mm, 150 dpi, 60 mm tiles at 16:9) give a
 
 ## Setup
 
+The pipeline needs [ffmpeg](https://ffmpeg.org/) (with `ffprobe`) and
+[libvips](https://www.libvips.org/), plus [uv](https://docs.astral.sh/uv/) for the
+Python environment. It runs on macOS, Linux and Windows; CI tests all three.
+
 ```sh
-brew install ffmpeg vips    # ffmpeg/ffprobe and libvips (for pyvips)
+# macOS
+brew install ffmpeg vips
+# Debian / Ubuntu (WSL included)
+sudo apt install ffmpeg libvips-dev
+
 uv sync                     # Python environment in .venv
 cp config.example.yaml config.yaml
 mkdir -p projects && cp project.example.yaml projects/default.yaml
 ```
+
+On **Windows** libvips comes with the Python environment (the `pyvips-binary`
+wheel), so only ffmpeg is installed by hand, e.g. `winget install Gyan.FFmpeg`;
+open a new terminal afterwards so that `ffmpeg` is on the `PATH`. Then, in
+PowerShell:
+
+```powershell
+uv sync
+copy config.example.yaml config.yaml
+mkdir projects; copy project.example.yaml projects\default.yaml
+```
+
+Paths in the YAML files take forward slashes on every platform
+(`D:/Videos/my-film.mp4`). Backslashes work unquoted or in single quotes
+(`'D:\Videos\my-film.mp4'`), never in double quotes, where YAML reads them as
+escapes. `~` is your home folder everywhere.
 
 `config.yaml` is the film library, `projects/default.yaml` the first mosaic
 built from it (see [Several mosaics: projects](#several-mosaics-projects)). Both
@@ -144,8 +168,8 @@ switch between preview and heatmaps, Esc closes. **Change …** below the active
 of every image in the target folder (`paths.target_dir`, `targets/` by default) to pick
 another. A new one is added by dropping it anywhere on the page or choosing it in
 the file dialog (JPEG, PNG, TIFF or WebP). The × on an image in the gallery
-moves it to the system Trash after a few seconds, during which Undo keeps it;
-Finder's "Put Back" restores it later, centred, because deleting it also drops its
+moves it to the system Trash (the Recycle Bin on Windows) after a few seconds,
+during which Undo keeps it; restoring it from there later brings it back centred, because deleting it also drops its
 frame from every project. The target the project saved has no ×, and the server
 refuses one another project uses. It is
 copied into that folder and never overwrites another image there. After each change it shows, within about a second, a downscaled preview

@@ -13,6 +13,7 @@ import numpy as np
 from PIL import Image
 from tqdm import tqdm
 
+from . import fileops
 from .config import Config, Source
 from .imaging import grid_features, rgb_to_lab
 from .prepare import TILES_CSV, read_tiles
@@ -124,7 +125,7 @@ def build_source(cfg: Config, source: Source, force: bool = False) -> int:
         tile_size=np.array([meta["tile_w_px"], meta["tile_h_px"]]),
         fingerprint=np.array(fp),
     )
-    os.replace(part, out)
+    fileops.replace(part, out)
     print(f"[{source.slug}] indexed {len(ok)} tiles -> {out}")
     return len(ok)
 

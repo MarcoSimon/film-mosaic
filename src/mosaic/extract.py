@@ -99,7 +99,7 @@ def extract_source(
     out_dir = cfg.frames_dir(source.slug)
     csv_path = out_dir / FRAMES_CSV
     if csv_path.exists() and not force:
-        n = sum(1 for _ in csv_path.open()) - 1
+        n = sum(1 for _ in csv_path.open(encoding="utf-8")) - 1
         print(f"[{source.slug}] already extracted ({n} frames), use --force to redo")
         return n
     if not source.path.exists():

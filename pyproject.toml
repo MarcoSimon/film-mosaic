@@ -12,6 +12,8 @@ dependencies = [
     "pillow>=10.0",
     "pillow-heif>=0.18",
     "pyvips>=2.2",
+    # On Windows libvips comes from the wheel that bundles it, not from a system install.
+    "pyvips[binary]>=2.2; sys_platform == 'win32'",
     "pyyaml>=6.0",
     "ruamel-yaml>=0.18",
     "scipy>=1.11",

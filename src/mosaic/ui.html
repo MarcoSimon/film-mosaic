@@ -918,7 +918,7 @@ function showTargets() {
 
 // The image leaves the gallery at once but only goes to the Trash after a few
 // seconds: until then Undo simply cancels it. (Restoring from the system Trash
-// is Finder's job: "Put Back".) Closing the page before that keeps the image.
+// or Recycle Bin is the file manager's job.) Closing the page before that keeps the image.
 function trashLater(name) {
   if (name === target) {  // fall back to the saved target, which cannot be deleted
     target = state.saved_target && state.targets.includes(state.saved_target)
@@ -935,7 +935,7 @@ function trashLater(name) {
       state.targets = res.targets;
       delete crops[name]; delete targetInfo[name];
       forgetSavedCrop(name);
-      line.textContent = `${name} was moved to the Trash (Finder: Put Back restores it).`;
+      line.textContent = `${name} was moved to the Trash (it can be restored from there).`;
     } catch (e) {
       line.innerHTML = `<span class="error">${esc(name)}: ${esc(e.message)}</span>`;
     }
@@ -1382,7 +1382,7 @@ function setupProjects() {
       } catch (e) { projectError(e); }
     }));
   $("pdelete").addEventListener("click", () => {
-    const box = projectBox(`Delete <b>${esc(state.project)}</b>? Its file goes to the Trash (Finder can put it back);
+    const box = projectBox(`Delete <b>${esc(state.project)}</b>? Its file goes to the Trash (it can be restored from there);
       its output folder stays.${unsaved() ? " Its unsaved changes are lost." : ""}
       <div class="row"><button type="button" class="primary" data-go>Delete</button><button type="button" data-no>Cancel</button></div>`);
     box.querySelector("[data-go]").addEventListener("click", async () => {

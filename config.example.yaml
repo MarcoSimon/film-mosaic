@@ -24,7 +24,7 @@ tile:
 
 sources:
   - name: My Film
-    path: ~/Videos/my-film.mp4
+    path: ~/Videos/my-film.mp4   # Windows: D:/Videos/my-film.mp4 (backslashes: no double quotes)
     # Per-film overrides of any extract.* setting, plus:
     # deinterlace: true         # TV recordings
     # skip_end_s: 420           # cut the end credits
