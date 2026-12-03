@@ -41,11 +41,14 @@ specific to this project and wins wherever the two differ.
   Tint and matching are shared with `render`, so a change there shows in both;
   anything added to `render.assemble` (a new per-tile effect) has to be added
   to the preview too, or the UI stops showing what gets printed.
-- **The UI's wallpaper size is per request, not the prepared layout.**
+- **The UI's wallpaper size and dpi are per request, not the prepared layout.**
   `Session.layout` is the layout the tiles were cut for (what `load_index`
-  checks); `layout_for()` builds the one a request asks for. Matching and the
-  preview work with any size because they use colour features and scaled
-  thumbnails; caches of targets, thumbnails and the last match are keyed by
+  checks); `layout_for()` builds the one a request asks for, always from
+  `parse_wallpaper()`, which fills in the config's dpi when a request has none.
+  The dpi changes tile pixels, never the grid; `describe()` also reports which
+  films' picture areas (`meta.json` `crop`) would be upscaled at that size.
+  Matching and the preview work with any size because they use colour features
+  and scaled thumbnails; caches of targets, thumbnails and the last match are keyed by
   layout for that reason. Only `render` needs re-prepared tiles.
 - **The UI re-classifies tiles from `tiles.csv`**, through the same
   `prepare.reject_reasons` that `prepare` uses. `prepare` classifies on the

@@ -34,7 +34,20 @@ TILE_FIELDS = [
 ]  # fmt: skip
 
 
+# Tiles up to this much larger than the picture area provides still count as sharp:
+# the pixel size is rounded, and a few percent of interpolation is invisible.
+UPSCALE_TOLERANCE = 1.02
+
 # --------------------------------------------------------------------------- crop
+
+
+def upscale_factor(crop: tuple[int, ...] | list[int], size: tuple[int, int]) -> float:
+    """How much ``cover`` enlarges the picture area ``crop`` (x, y, w, h) to a tile
+    of ``size``: at most 1 means every tile pixel comes from a frame pixel."""
+    w, h = crop[2], crop[3]
+    aspect = size[0] / size[1]
+    usable_w = min(w, h * aspect)  # the centre crop to the tile's aspect
+    return size[0] / usable_w
 
 
 def detect_crop(
@@ -232,6 +245,12 @@ def prepare_source(cfg: Config, source: Source, layout: Layout) -> dict[str, int
 
     # --- tiles
     size = (layout.tile_w_px, layout.tile_h_px)
+    factor = upscale_factor(crop, size)
+    if factor > UPSCALE_TOLERANCE:
+        print(
+            f"[{source.slug}] warning: tiles of {size[0]}x{size[1]} px are upscaled "
+            f"{factor:.2f}x from the picture area; sharp up to {layout.dpi / factor:.0f} dpi"
+        )
     hash_size = int(pcfg["dedupe"]["hash_size"])
     jobs = [
         TileJob(

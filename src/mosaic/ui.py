@@ -43,7 +43,15 @@ from .imaging import lab_to_rgb
 from .index import index_path, load_index
 from .jobs import JobBusy, JobRunner
 from .matching import Assignment, Target, assign, load_target
-from .prepare import TILES_CSV, read_tiles, reject_reasons, row_metrics, tile_file
+from .prepare import (
+    TILES_CSV,
+    UPSCALE_TOLERANCE,
+    read_tiles,
+    reject_reasons,
+    row_metrics,
+    tile_file,
+    upscale_factor,
+)
 from .preview import Thumbnails, render_preview, thumb_size
 
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp"}
@@ -59,6 +67,10 @@ UPLOAD_TYPES = {
     "image/webp": ("WEBP", ".webp"),
 }
 TARGET_THUMB_WIDTH = 320
+# The page offers these print resolutions; the server accepts any value in range,
+# so a config.yaml with another one still loads and saves unchanged.
+DPI_CHOICES = [72, 100, 150, 300]
+MIN_DPI, MAX_DPI = 25, 600
 MAX_CELLS = 50_000  # a preview and a match within seconds; the real wall has ~5000
 
 # The settings the page can change: name -> (config key, parser).
@@ -150,9 +162,13 @@ class Session:
         self._last: tuple[tuple, Assignment] | None = None
         # tiles.csv of every prepared film: rows, their metrics, and the tiles folder
         self.films: dict[str, tuple[list[dict[str, str]], list[dict[str, Any]], Path]] = {}
+        # Picture area (black bars cropped) of every prepared film: what limits the dpi.
+        self.pictures: dict[str, tuple[str, list[int]]] = {}
         for src in self.cfg.sources():
             if (self.cfg.tiles_dir(src.slug) / TILES_CSV).exists():
-                rows, _ = read_tiles(self.cfg, src.slug)
+                rows, meta = read_tiles(self.cfg, src.slug)
+                if meta.get("crop"):
+                    self.pictures[src.slug] = (src.name, meta["crop"])
                 self.films[src.slug] = (
                     rows,
                     [row_metrics(r) for r in rows],
@@ -288,22 +304,28 @@ class Session:
     # ---------------------------------------------------------------- wallpaper
 
     def parse_wallpaper(self, body: dict[str, Any] | None) -> dict[str, Any]:
-        """The wallpaper size of a request; without one, the config's."""
+        """The wallpaper size and resolution of a request; without one, the config's.
+
+        A request without ``dpi`` keeps the config's: the page always sends one,
+        but the resolution is optional so a size-only request means what it says.
+        """
+        w = self.cfg["wallpaper"]
         if body is None:
-            w = self.cfg["wallpaper"]
-            return {"width_mm": w["width_mm"], "height_mm": w["height_mm"]}
+            return {"width_mm": w["width_mm"], "height_mm": w["height_mm"], "dpi": w["dpi"]}
+        dpi = body.get("dpi")
         return {
             "width_mm": _float(body.get("width_mm"), 100, 20_000, "wallpaper width"),
             "height_mm": _float(body.get("height_mm"), 100, 20_000, "wallpaper height"),
+            "dpi": w["dpi"] if dpi is None else _float(dpi, MIN_DPI, MAX_DPI, "resolution"),
         }
 
     def layout_for(self, wallpaper: dict[str, Any]) -> Layout:
-        """The grid for another wallpaper size, with every other setting from the config."""
-        w, t = self.cfg["wallpaper"], self.cfg["tile"]
+        """The grid for another wallpaper size or resolution, the rest from the config."""
+        t = self.cfg["tile"]
         layout = compute_layout(
             float(wallpaper["width_mm"]),
             float(wallpaper["height_mm"]),
-            float(w["dpi"]),
+            float(wallpaper["dpi"]),
             float(t["width_mm"]),
             self.cfg.aspect,
             t.get("fit", "exact"),
@@ -322,6 +344,20 @@ class Session:
             "cells": L.cells,
             # Tiles are cut for one pixel size; another one needs prepare + index.
             "needs_prepare": (L.tile_w_px, L.tile_h_px) != tuple(self.index.tile_size),
+            **self.sharpness(L),
+        }
+
+    def sharpness(self, layout: Layout) -> dict[str, Any]:
+        """Up to which dpi the films' picture areas give tiles without upscaling."""
+        size = (layout.tile_w_px, layout.tile_h_px)
+        factors = {name: upscale_factor(crop, size) for name, crop in self.pictures.values()}
+        return {
+            "sharp_dpi": int(layout.dpi / max(factors.values())) if factors else None,
+            "upscaled": [
+                {"film": name, "factor": round(f, 2)}
+                for name, f in factors.items()
+                if f > UPSCALE_TOLERANCE
+            ],
         }
 
     @property
@@ -359,7 +395,9 @@ class Session:
         return {
             "config": str(self.config_path),
             "layout": self.describe(L),
-            "wallpaper": {"width_mm": L.width_mm, "height_mm": L.height_mm},
+            "wallpaper": {"width_mm": L.width_mm, "height_mm": L.height_mm, "dpi": L.dpi},
+            "dpi_choices": DPI_CHOICES,
+            "dpi_range": [MIN_DPI, MAX_DPI],
             "tile_px": list(self.index.tile_size),
             "library": len(self.index),
             "cells": L.cells,
@@ -591,7 +629,8 @@ class Session:
                 reasons.append(f"the filters change whether {changed} tiles are usable")
         if self.describe(layout)["needs_prepare"]:
             reasons.append(
-                f"this wallpaper size needs tiles of {layout.tile_w_px} × {layout.tile_h_px} px, "
+                "this wallpaper size and resolution need tiles of "
+                f"{layout.tile_w_px} × {layout.tile_h_px} px, "
                 f"the current ones are {self.index.tile_size[0]} × {self.index.tile_size[1]} px"
             )
         # index is cheap when nothing changed, and catches a prepare run by hand.

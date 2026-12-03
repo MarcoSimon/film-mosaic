@@ -72,7 +72,9 @@ def project(tmp_path):
                  "timecode": f"00:00:{i:02d}.000", "status": "rejected" if reason else "ok",
                  "reason": reason, **m}
             )  # fmt: skip
-    (tiles / "meta.json").write_text(json.dumps({"tile_w_px": size[0], "tile_h_px": size[1]}))
+    # A 160 x 90 px picture area: sharp up to about 80 dpi at 50 mm tiles.
+    meta = {"tile_w_px": size[0], "tile_h_px": size[1], "crop": [0, 15, 160, 90]}
+    (tiles / "meta.json").write_text(json.dumps(meta))
     (src,) = cfg.sources()
     build_source(cfg, src)
     (tmp_path / "targets").mkdir()
@@ -287,7 +289,8 @@ def test_delete_refuses_the_saved_target_and_unknown_names(server, project, tras
 def test_match_with_another_wallpaper_size(server):
     base, session = server
     state = session.state()
-    assert state["wallpaper"] == {"width_mm": 300, "height_mm": 200}
+    assert state["wallpaper"] == {"width_mm": 300, "height_mm": 200, "dpi": 30}
+    assert state["dpi_choices"] == [72, 100, 150, 300]
     assert not state["layout"]["needs_prepare"]
 
     status, body = call(
@@ -313,9 +316,9 @@ def test_save_writes_the_wallpaper_size(server, project):
     assert Config.load(project / "config.yaml")["wallpaper"]["height_mm"] == 170
     assert (
         res["needs_prepare_size"]
-        == session.describe(session.layout_for({"width_mm": 300, "height_mm": 170}))[
-            "needs_prepare"
-        ]
+        == session.describe(
+            session.layout_for(session.parse_wallpaper({"width_mm": 300, "height_mm": 170}))
+        )["needs_prepare"]
     )
 
 
@@ -408,8 +411,50 @@ def test_apply_with_new_tile_size_names_the_reason(server):
     steps, reasons = session.plan(values(session, wallpaper={"width_mm": 300, "height_mm": 150}))
     assert steps == ["prepare", "index", "render"]
     assert reasons == [
-        "this wallpaper size needs tiles of 59 × 36 px, the current ones are 59 × 34 px"
+        "this wallpaper size and resolution need tiles of 59 × 36 px, "
+        "the current ones are 59 × 34 px"
     ]
+
+
+def test_match_with_another_resolution(server):
+    base, session = server
+    size = {"width_mm": 300, "height_mm": 200}
+    status, body = call(base + "/api/match", {**MATCH, "wallpaper": {**size, "dpi": 60}})
+    res = json.loads(body)
+    assert status == 200, body
+    # Same grid (cells follow the millimetres), twice the pixels per tile.
+    assert res["layout"]["cells"] == session.state()["layout"]["cells"]
+    assert res["layout"]["needs_prepare"]
+    assert "at 60 dpi" in res["layout"]["lines"][1]
+    for bad in (10, 5000, "150", True):
+        assert call(base + "/api/match", {**MATCH, "wallpaper": {**size, "dpi": bad}})[0] == 400
+    steps, reasons = session.plan(values(session, wallpaper={**size, "dpi": 60}))
+    L = session.layout_for({**size, "dpi": 60})
+    assert steps[0] == "prepare" and f"{L.tile_w_px} × {L.tile_h_px} px" in reasons[0]
+
+
+def test_resolution_beyond_the_film_frames_is_flagged(server):
+    base, session = server
+    layout = session.state()["layout"]
+    assert layout["upscaled"] == [] and 70 < layout["sharp_dpi"] < 90
+    size = {"width_mm": 300, "height_mm": 200}
+    for dpi, upscaled in ((layout["sharp_dpi"], False), (120, True)):
+        res = json.loads(call(base + "/api/match", {**MATCH, "wallpaper": {**size, "dpi": dpi}})[1])
+        assert bool(res["layout"]["upscaled"]) == upscaled, dpi
+    assert res["layout"]["upscaled"][0]["film"] == "Film"
+    assert res["layout"]["upscaled"][0]["factor"] > 1.4
+
+
+def test_save_writes_the_resolution(server, project):
+    base, session = server
+    body = {"render": MATCH, "filters": session.state()["filters"],
+            "wallpaper": {"width_mm": 300, "height_mm": 200, "dpi": 72}}  # fmt: skip
+    status, res = call(base + "/api/save", body)
+    res = json.loads(res)
+    assert status == 200 and "wallpaper.dpi" in res["changed"]
+    assert res["needs_prepare_size"]
+    assert Config.load(project / "config.yaml")["wallpaper"]["dpi"] == 72
+    assert session.state()["wallpaper"]["dpi"] == 72
 
 
 SLOW_STEP = """\
