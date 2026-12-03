@@ -46,9 +46,9 @@ specific to this project and wins wherever the two differ.
   checks); `layout_for()` builds the one a request asks for, always from
   `parse_wallpaper()`, which fills in the config's dpi when a request has none.
   The dpi changes tile pixels, never the grid; `describe()` also reports which
-  films' picture areas (`meta.json` `crop`) would be upscaled at that size. Matching and the
-  preview work with any size because they use colour features and scaled
-  thumbnails; caches of targets, thumbnails and the last match are keyed by
+  films' picture areas (`meta.json` `crop`) would be upscaled at that size.
+  Matching and the preview work with any size because they use colour features
+  and scaled thumbnails; caches of targets, thumbnails and the last match are keyed by
   layout for that reason. Only `render` needs re-prepared tiles.
 - **The UI re-classifies tiles from `tiles.csv`**, through the same
   `prepare.reject_reasons` that `prepare` uses. `prepare` classifies on the
