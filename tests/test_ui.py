@@ -106,9 +106,8 @@ SECOND = """\
 """
 
 
-@pytest.fixture
-def films(project):
-    """The project with a second film: the first one's tiles copied, then indexed."""
+def add_second_film(project):
+    """What extract, prepare and index do for a second film: the first one's tiles copied."""
     text = (project / "config.yaml").read_text(encoding="utf-8")
     text = text.replace("    path: film.mp4\n", "    path: film.mp4\n" + SECOND, 1)
     (project / "config.yaml").write_text(text, encoding="utf-8")
@@ -119,6 +118,12 @@ def films(project):
         csv_path.read_text(encoding="utf-8").replace(",Film,", ",Second,"), encoding="utf-8"
     )
     build_source(cfg, cfg.sources(["second"])[0])
+
+
+@pytest.fixture
+def films(project):
+    """The project with a second film: the first one's tiles copied, then indexed."""
+    add_second_film(project)
     srv, session = _serve(project)
     yield f"http://127.0.0.1:{srv.server_address[1]}", session
     srv.shutdown()
@@ -693,3 +698,64 @@ def test_apply_with_a_film_switched_off_only_renders(films, project):
     assert {f["slug"]: f["enabled"] for f in session.state()["films"]} == {
         "film": False, "second": True,
     }  # fmt: skip
+
+
+# ------------------------------------------- changes made on the command line
+
+
+def test_a_film_added_on_the_command_line_is_picked_up(server, project):
+    base, session = server
+    assert session.refresh() is False and session.generation == 0  # nothing changed
+    add_second_film(project)
+    status, body = call(base + "/api/job")  # what the page asks every few seconds
+    assert status == 200 and json.loads(body)["generation"] == 1
+    assert session.broken is None and "Second" in session.index.films
+    assert [f["slug"] for f in session.state()["films"]] == ["film", "second"]
+    assert session.refresh() is False and session.generation == 1  # once, not every time
+
+
+def test_a_source_without_index_yet_is_loaded_without_it(server, project):
+    _, session = server
+    text = (project / "config.yaml").read_text(encoding="utf-8")
+    text = text.replace("    path: film.mp4\n", "    path: film.mp4\n" + SECOND, 1)
+    (project / "config.yaml").write_text(text, encoding="utf-8")
+    assert session.refresh() is True  # the new entry, before extract has run
+    assert session.broken is None and set(session.index.films) == {"Film"}
+    assert session.refresh() is False
+
+
+def test_the_pages_own_save_is_no_outside_change(server, project):
+    base, session = server
+    add_photos(project, ["p0.jpg"])
+    status, _ = call(base + "/api/save", values(session, photos={"enabled": True}))
+    assert status == 200 and session.cfg.photos_enabled
+    # The photos join the library at the next index of Save and apply, not now.
+    assert session.refresh() is False and session.generation == 0
+    assert "photos" not in session.sources
+
+
+def test_an_unreadable_config_or_library_does_not_break_the_page(server, project):
+    base, session = server
+    config = project / "config.yaml"
+    good = config.read_text(encoding="utf-8")
+    config.write_text("sources: [\n", encoding="utf-8")  # an editor halfway through
+    assert session.refresh() is False and session.broken is None
+
+    config.write_text(good, encoding="utf-8")
+    index = project / "work" / "index" / "film.npz"
+    saved = index.read_bytes()
+    with np.load(index) as z:
+        data = {k: z[k] for k in z.files}
+    np.savez(index, **{**data, "grid": np.array(int(data["grid"]) + 1)})
+    assert session.refresh() is True
+    assert session.broken and "grid" in session.broken
+    assert session.refresh() is False  # not tried again until something changes
+    status, _ = call(base + "/api/match", MATCH)
+    assert status == 409  # the preview pauses and says why
+
+    index.write_bytes(b"not an index")  # damaged
+    assert session.refresh() is True and "could not be loaded" in session.broken
+
+    index.write_bytes(saved)  # e.g. index run again
+    assert session.refresh() is True and session.broken is None
+    assert call(base + "/api/match", MATCH)[0] == 200
