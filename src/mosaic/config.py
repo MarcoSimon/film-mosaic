@@ -239,6 +239,9 @@ class Source:
     path: Path
     options: dict[str, Any]
     kind: str = "film"  # film | photos
+    # A switched-off film stays in the library (extract, prepare, index) but is
+    # left out of the mosaic (render, coverage, the page's matching).
+    enabled: bool = True
 
     @property
     def is_photos(self) -> bool:
@@ -312,6 +315,7 @@ class Config:
         return shrink_layout(full, *grid_override) if grid_override else full
 
     def sources(self, only: list[str] | None = None) -> list[Source]:
+        """Every source of the library, switched-off films included."""
         out = []
         for entry in self.data["sources"]:
             if isinstance(entry, str):
@@ -323,13 +327,20 @@ class Config:
                 raise SystemExit(f"the source name {name!r} is taken by the photo folder")
             if only and slug not in only and name not in only:
                 continue
-            opts = {k: v for k, v in entry.items() if k not in ("name", "path")}
-            out.append(Source(name=name, slug=slug, path=path, options=opts))
+            enabled = entry.get("enabled", True)
+            if not isinstance(enabled, bool):
+                raise SystemExit(f"[{slug}] enabled must be true or false, got {enabled!r}")
+            opts = {k: v for k, v in entry.items() if k not in ("name", "path", "enabled")}
+            out.append(Source(name=name, slug=slug, path=path, options=opts, enabled=enabled))
         if self.photos_enabled and (not only or PHOTOS_SLUG in only or PHOTOS_NAME in only):
             out.append(Source(PHOTOS_NAME, PHOTOS_SLUG, self.photos_dir, {}, kind="photos"))
         if only and not out:
             raise SystemExit(f"no source matches {only}")
         return out
+
+    def mosaic_sources(self) -> list[Source]:
+        """The sources whose tiles go into the mosaic: every one not switched off."""
+        return [src for src in self.sources() if src.enabled]
 
     def extract_options(self, source: Source) -> dict[str, Any]:
         """Global extract settings with the source's own overrides on top."""
@@ -386,6 +397,48 @@ def save_values(path: str | Path, updates: dict[str, Any]) -> list[str]:
         if leaf not in node or node[leaf] != value:
             node[leaf] = value
             changed.append(dotted)
+    if changed:
+        tmp = path.with_name(path.name + ".tmp")
+        with tmp.open("w", encoding="utf-8") as fh:
+            yaml_rt.dump(doc, fh)
+        tmp.replace(path)
+    return changed
+
+
+def save_sources_enabled(path: str | Path, states: dict[str, bool]) -> list[str]:
+    """Switch films on or off in a YAML config, keeping its comments.
+
+    ``states`` maps a source's slug to whether it goes into the mosaic. A film
+    switched off gets ``enabled: false``; switched on again, an existing key is
+    set to ``true`` rather than removed, so a comment next to it stays put. A
+    source written as a bare path becomes a mapping only when it is switched off.
+    Returns ``sources.<slug>.enabled`` for every film whose state changed.
+    """
+    from ruamel.yaml import YAML
+    from ruamel.yaml.comments import CommentedMap
+
+    yaml_rt = YAML()
+    yaml_rt.preserve_quotes = True
+    yaml_rt.indent(mapping=2, sequence=4, offset=2)
+    path = Path(path)
+    with path.open(encoding="utf-8") as fh:
+        doc = yaml_rt.load(fh)
+    entries = (doc or {}).get("sources") or []
+    changed = []
+    for i, entry in enumerate(entries):
+        mapping = entry if isinstance(entry, dict) else None
+        p = mapping["path"] if mapping is not None else entry
+        name = (mapping or {}).get("name") or Path(str(p)).expanduser().stem
+        slug = slugify(name)
+        if slug not in states:
+            continue
+        on = bool(states[slug])
+        if (mapping or {}).get("enabled", True) == on:
+            continue
+        if mapping is None:
+            mapping = entries[i] = CommentedMap(path=entry)
+        mapping["enabled"] = on
+        changed.append(f"sources.{slug}.enabled")
     if changed:
         tmp = path.with_name(path.name + ".tmp")
         with tmp.open("w", encoding="utf-8") as fh:

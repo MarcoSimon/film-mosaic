@@ -405,13 +405,15 @@ def read_tiles(cfg: Config, slug: str) -> tuple[list[dict[str, str]], dict[str, 
 
 
 def tile_summary(cfg: Config, layout: Layout) -> None:
-    """Total usable tiles across all prepared films vs. the cells to fill."""
+    """Usable tiles of the films in the mosaic vs. the cells to fill."""
     total = 0
-    for src in cfg.sources():
+    for src in cfg.mosaic_sources():
         if (cfg.tiles_dir(src.slug) / TILES_CSV).exists():
             rows, _ = read_tiles(cfg, src.slug)
             total += sum(r["status"] == "ok" for r in rows)
+    off = [src.name for src in cfg.sources() if not src.enabled]
     print(
         f"usable tiles over all films: {total} for {layout.cells} cells"
         + (f" -> each tile used ~{layout.cells / total:.1f}x on average" if total else "")
+        + (f" (switched off, not counted: {', '.join(off)})" if off else "")
     )

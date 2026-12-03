@@ -15,6 +15,7 @@ def _index(n, dim=27, seed=0):
         mean_lab=feats[:, :3],
         paths=[Path(f"{i}.jpg") for i in range(n)],
         films=["f"] * n,
+        slugs=["f"] * n,
         timestamps=np.arange(n, dtype=float),
         timecodes=[""] * n,
         grid=3,

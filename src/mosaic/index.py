@@ -24,6 +24,7 @@ class TileIndex:
     mean_lab: np.ndarray  # (n, 3)
     paths: list[Path]
     films: list[str]
+    slugs: list[str]  # the source of every tile
     timestamps: np.ndarray  # seconds
     timecodes: list[str]
     grid: int
@@ -31,6 +32,22 @@ class TileIndex:
 
     def __len__(self) -> int:
         return len(self.paths)
+
+    def subset(self, slugs: set[str] | frozenset[str]) -> tuple[TileIndex, np.ndarray]:
+        """Only the tiles of these sources, and each one's position in this index."""
+        ids = np.flatnonzero(np.isin(np.array(self.slugs, dtype=object), list(slugs)))
+        part = TileIndex(
+            features=self.features[ids],
+            mean_lab=self.mean_lab[ids],
+            paths=[self.paths[i] for i in ids],
+            films=[self.films[i] for i in ids],
+            slugs=[self.slugs[i] for i in ids],
+            timestamps=self.timestamps[ids],
+            timecodes=[self.timecodes[i] for i in ids],
+            grid=self.grid,
+            tile_size=self.tile_size,
+        )
+        return part, ids
 
 
 def _features(path: Path, grid: int) -> tuple[np.ndarray, np.ndarray]:
@@ -104,11 +121,23 @@ def build_source(cfg: Config, source: Source, force: bool = False) -> int:
     return len(ok)
 
 
-def load_index(cfg: Config, expected_tile_size: tuple[int, int] | None = None) -> TileIndex:
-    """Concatenate the per-film indexes of every configured source."""
+def load_index(
+    cfg: Config,
+    expected_tile_size: tuple[int, int] | None = None,
+    sources: list[Source] | None = None,
+) -> TileIndex:
+    """Concatenate the per-film indexes of ``sources``: by default those in the mosaic.
+
+    The settings page passes every source, switched-off films included, so it can
+    switch them on and off without loading the library again.
+    """
     grid = int(cfg["index"]["grid"])
+    if sources is None:
+        sources = cfg.mosaic_sources()
+        if not sources:
+            raise SystemExit("every source is switched off: set 'enabled: true' on a film")
     parts = []
-    for src in cfg.sources():
+    for src in sources:
         p = index_path(cfg, src.slug)
         if not p.exists():
             print(f"[{src.slug}] not indexed, skipped")
@@ -118,7 +147,7 @@ def load_index(cfg: Config, expected_tile_size: tuple[int, int] | None = None) -
     if not parts:
         raise SystemExit("no index found, run 'mosaic index' first")
 
-    feats, means, paths, films, ts, tcs = [], [], [], [], [], []
+    feats, means, paths, films, slugs, ts, tcs = [], [], [], [], [], [], []
     size = None
     for src, z in parts:
         if int(z["grid"]) != grid:
@@ -138,6 +167,7 @@ def load_index(cfg: Config, expected_tile_size: tuple[int, int] | None = None) -
         means.append(z["mean_lab"])
         paths += [tdir / str(f) for f in z["files"]]
         films += [str(z["film"])] * len(z["files"])
+        slugs += [src.slug] * len(z["files"])
         ts.append(z["timestamps"])
         tcs += [str(t) for t in z["timecodes"]]
 
@@ -153,6 +183,7 @@ def load_index(cfg: Config, expected_tile_size: tuple[int, int] | None = None) -
         mean_lab=np.concatenate(means),
         paths=paths,
         films=films,
+        slugs=slugs,
         timestamps=np.concatenate(ts),
         timecodes=tcs,
         grid=grid,

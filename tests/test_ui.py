@@ -4,6 +4,7 @@ import csv
 import io
 import json
 import re
+import shutil
 import sys
 import threading
 import time
@@ -18,7 +19,7 @@ import pytest
 from PIL import Image
 
 from mosaic.config import Config
-from mosaic.index import build_source
+from mosaic.index import build_source, load_index
 from mosaic.prepare import TILE_FIELDS, measure, reject_reasons
 from mosaic.ui import Session, make_server
 
@@ -84,11 +85,41 @@ def project(tmp_path):
     return tmp_path
 
 
-@pytest.fixture
-def server(project):
+def _serve(project):
     session = Session(project / "config.yaml", preview_width=300, heatmap_width=200)
     srv = make_server(session)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, session
+
+
+@pytest.fixture
+def server(project):
+    srv, session = _serve(project)
+    yield f"http://127.0.0.1:{srv.server_address[1]}", session
+    srv.shutdown()
+    srv.server_close()
+
+
+SECOND = """\
+  - name: Second     # a copy of the first film's tiles
+    path: second.mp4
+"""
+
+
+@pytest.fixture
+def films(project):
+    """The project with a second film: the first one's tiles copied, then indexed."""
+    text = (project / "config.yaml").read_text(encoding="utf-8")
+    text = text.replace("    path: film.mp4\n", "    path: film.mp4\n" + SECOND, 1)
+    (project / "config.yaml").write_text(text, encoding="utf-8")
+    cfg = Config.load(project / "config.yaml")
+    shutil.copytree(cfg.tiles_dir("film"), cfg.tiles_dir("second"))
+    csv_path = cfg.tiles_dir("second") / "tiles.csv"
+    csv_path.write_text(
+        csv_path.read_text(encoding="utf-8").replace(",Film,", ",Second,"), encoding="utf-8"
+    )
+    build_source(cfg, cfg.sources(["second"])[0])
+    srv, session = _serve(project)
     yield f"http://127.0.0.1:{srv.server_address[1]}", session
     srv.shutdown()
     srv.server_close()
@@ -360,7 +391,7 @@ def values(session, **changes):
     body = {"render": {**MATCH, "max_uses_per_tile": None}, "filters": dict(s["filters"]),
             "wallpaper": s["wallpaper"], "photos": {"enabled": s["photos"]["enabled"]}}  # fmt: skip
     for key, value in changes.items():
-        body[key] = {**body[key], **value}
+        body[key] = {**body.get(key, {}), **value}
     return body
 
 
@@ -572,3 +603,83 @@ def test_switching_the_photos_on_and_off(server, project):
     assert session.generation == 2
     assert "photos" not in session.films and "Photos" not in session.index.films
     assert (project / "work" / "tiles" / "photos" / "tiles.csv").exists()  # kept for later
+
+
+def used_films(session):
+    """The films of the tiles the last match placed."""
+    return {session.index.slugs[i] for i in session._last[1].tiles.reshape(-1)}
+
+
+def test_a_film_switched_off_leaves_the_preview_at_once(films):
+    base, session = films
+    state = session.state()
+    assert [(f["slug"], f["enabled"]) for f in state["films"]] == [("film", True), ("second", True)]
+    per_film = state["films"][0]["tiles"]
+    assert per_film > 40 and state["films"][1]["tiles"] == per_film
+
+    status, body = call(base + "/api/match", MATCH)
+    assert status == 200 and json.loads(body)["summary"]["library"] == 2 * per_film
+    assert used_films(session) == {"film", "second"}
+
+    status, body = call(base + "/api/match", {**MATCH, "films": {"second": False}})
+    assert status == 200 and json.loads(body)["summary"]["library"] == per_film
+    assert used_films(session) == {"film"}
+    status, body = call(base + "/api/match", {**MATCH, "films": {"film": False, "second": True}})
+    assert status == 200 and used_films(session) == {"second"}
+    # Nothing was saved, and the library was not reloaded for it.
+    assert session.generation == 0
+    assert all(src.enabled for src in Config.load(session.config_path).sources())
+
+
+def test_the_film_switch_is_checked(films):
+    base, _ = films
+    off = {"film": False, "second": False}
+    status, body = call(base + "/api/match", {**MATCH, "films": off})
+    assert status == 400 and b"switch on at least one film" in body
+    status, body = call(base + "/api/match", {**MATCH, "films": {"third": True}})
+    assert status == 400 and b"unknown film" in body
+    status, body = call(base + "/api/match", {**MATCH, "films": {"film": "no"}})
+    assert status == 400 and b"true or false" in body
+    status, body = call(base + "/api/match", {**MATCH, "films": ["film"]})
+    assert status == 400
+
+
+def test_saving_a_film_switch_writes_the_config(films, project):
+    base, session = films
+    status, body = call(base + "/api/save", values(session, films={"second": False}))
+    assert status == 200 and "sources.second.enabled" in json.loads(body)["changed"]
+    text = (project / "config.yaml").read_text(encoding="utf-8")
+    assert "- name: Second     # a copy of the first film's tiles" in text
+    assert "enabled: false" in text and "# noise tiles are sharp anyway" in text
+    cfg = Config.load(project / "config.yaml")
+    assert [s.slug for s in cfg.sources()] == ["film", "second"]  # still in the library
+    assert [s.slug for s in cfg.mosaic_sources()] == ["film"]
+    assert set(load_index(cfg).slugs) == {"film"}  # what "mosaic render" uses
+    assert [f["enabled"] for f in session.state()["films"]] == [True, False]
+    assert len(session.index) == 2 * session.state()["films"][0]["tiles"]  # still loaded
+
+    # A match without a choice follows the saved one.
+    status, _ = call(base + "/api/match", MATCH)
+    assert status == 200 and used_films(session) == {"film"}
+    # Saving refuses a mosaic without tiles and leaves the config alone.
+    status, body = call(base + "/api/save", values(session, films={"film": False}))
+    assert status == 400 and Config.load(project / "config.yaml").mosaic_sources()
+
+    status, body = call(base + "/api/save", values(session, films={"second": True}))
+    assert status == 200 and json.loads(body)["changed"] == ["sources.second.enabled"]  # only
+    assert "enabled: true" in (project / "config.yaml").read_text(encoding="utf-8")
+    assert len(Config.load(project / "config.yaml").mosaic_sources()) == 2
+
+
+def test_apply_with_a_film_switched_off_only_renders(films, project):
+    base, session = films
+    body = values(session, films={"film": False})
+    assert session.plan(body) == (["index", "render"], [])
+    status, res = call(base + "/api/apply", body)
+    assert status == 200
+    job = wait(session)
+    assert job["state"] == "done", "\n".join(job["log"])
+    assert session.broken is None and session.generation == 0  # nothing to reload
+    assert {f["slug"]: f["enabled"] for f in session.state()["films"]} == {
+        "film": False, "second": True,
+    }  # fmt: skip

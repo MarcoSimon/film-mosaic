@@ -37,6 +37,8 @@
   .dpi { display: flex; gap: 6px; }
   .dpi select { flex: 1; width: auto; }
   .check { font-weight: 400; display: inline-flex; gap: 5px; align-items: center; }
+  .films { display: flex; flex-direction: column; gap: 3px; margin: 4px 0; }
+  .films .check { font-size: 13px; }
   button { font: inherit; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line);
            background: var(--bg); color: var(--ink); cursor: pointer; }
   button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
@@ -184,6 +186,11 @@
   </div>
 
   <h2>Sources</h2>
+  <div class="ctl">
+    <label>Films</label>
+    <div class="films" id="films"></div>
+    <div class="hint" id="filmshint"></div>
+  </div>
   <div class="ctl">
     <label>My photos
       <span class="check"><input type="checkbox" id="photos_enabled"> include</span></label>
@@ -390,7 +397,7 @@ const updateMatch = runner(async () => {
   if (busy) return;  // prepare/index are replacing the tiles; refreshed afterwards
   $("busy").classList.add("on");
   try {
-    result = await api("/api/match", {...renderValues(), wallpaper: wallpaperValues()});
+    result = await api("/api/match", {...renderValues(), wallpaper: wallpaperValues(), films: filmsValues()});
     showLayout(result.layout); showMatch();
   }
   finally { $("busy").classList.remove("on"); }
@@ -600,6 +607,7 @@ async function init() {
   $("dedupe_enabled").checked = f.dedupe_enabled;
   $("photos_enabled").checked = state.photos.enabled;
   showPhotos();
+  showFilms();
 
   for (const k of RENDER) if (k !== "seed") pair(k, updateMatch);
   $("seed").addEventListener("input", updateMatch);
@@ -772,9 +780,36 @@ function setupUpload() {
 // with changes that were neither saved nor applied.
 let savedValues = null;
 function photosValues() { return {enabled: $("photos_enabled").checked}; }
+function filmsValues() {
+  return Object.fromEntries([...$("films").querySelectorAll("input")].map((b) => [b.dataset.slug, b.checked]));
+}
 function pageValues() {
   return JSON.stringify({render: renderValues(), filters: filterValues(), wallpaper: wallpaperValues(),
-                         photos: photosValues()});
+                         photos: photosValues(), films: filmsValues()});
+}
+
+// Every film of the library, switched on or off. A switched-off film keeps its
+// tiles and index, so matching runs on the rest at once; Save writes the choice
+// into config.yaml, where it holds for "mosaic render" too. A reload keeps the
+// boxes as they are on the page.
+function showFilms() {
+  const box = $("films"), now = box.children.length ? filmsValues() : {};
+  box.innerHTML = state.films.map((f) => `<label class="check"><input type="checkbox"
+      data-slug="${esc(f.slug)}" ${(now[f.slug] ?? f.enabled) ? "checked" : ""}> ${esc(f.name)}
+      <span class="muted small">${f.tiles ? `${f.tiles} tiles` : "not indexed yet"}</span></label>`).join("");
+  for (const b of box.querySelectorAll("input")) b.addEventListener("change", filmsChanged);
+  filmsChanged(false);
+}
+function filmsChanged(match = true) {
+  const boxes = [...$("films").querySelectorAll("input")], on = boxes.filter((b) => b.checked);
+  const photos = state.photos.loaded;
+  // The mosaic needs tiles: the last film stays on unless the photos are loaded.
+  for (const b of boxes) b.disabled = b.checked && on.length === 1 && !photos;
+  const off = boxes.length - on.length;
+  $("filmshint").textContent = !boxes.length ? "No films in config.yaml."
+    : off ? `${off} switched off: their tiles stay prepared, the preview leaves them out.`
+    : "Untick a film to leave it out of the mosaic; its tiles stay prepared.";
+  if (match === true) updateMatch();
 }
 
 // The photo folder is fixed in config.yaml; the page only switches it on or off.
@@ -790,16 +825,22 @@ function showPhotos() {
   $("photos_enabled").disabled = !p.count && !on;
 }
 function markSaved() { savedValues = pageValues(); }
+function saveFilms() {
+  const v = filmsValues();
+  for (const f of state.films) f.enabled = v[f.slug] ?? f.enabled;
+}
 function unsaved() { return savedValues !== null && pageValues() !== savedValues; }
 
 async function save() {
   $("save").disabled = true;
   try {
     const res = await api("/api/save", {render: renderValues(), filters: filterValues(),
-                                        wallpaper: wallpaperValues(), photos: photosValues()});
+                                        wallpaper: wallpaperValues(), photos: photosValues(),
+                                        films: filmsValues()});
     state.saved_target = target;
     state.photos.enabled = $("photos_enabled").checked;
     state.wallpaper.dpi = dpiValue();
+    saveFilms();
     showTargets(); showDpiChoices(); markSaved();
     const next = res.needs_prepare || res.needs_prepare_size
       ? "<b>Save and apply</b> re-cuts the tiles (prepare + index), then renders."
@@ -820,11 +861,13 @@ async function apply(confirm) {
   $("apply").disabled = $("save").disabled = true;
   try {
     const res = await api("/api/apply", {render: renderValues(), filters: filterValues(),
-                                         wallpaper: wallpaperValues(), photos: photosValues(), confirm});
+                                         wallpaper: wallpaperValues(), photos: photosValues(),
+                                         films: filmsValues(), confirm});
     if (res.confirm) { askConfirm(res); return; }
     state.saved_target = target;
     state.photos.enabled = $("photos_enabled").checked;
     state.wallpaper.dpi = dpiValue();
+    saveFilms();
     showTargets(); showDpiChoices(); markSaved();
     $("savemsg").textContent = res.saved.changed.length ? `Saved ${res.saved.changed.length} value(s).` : "";
     job = res.job;
@@ -884,8 +927,9 @@ function showJobStatus(st) {
 // After prepare + index the session holds a new library: new tile size and count.
 async function refreshLibrary() {
   const fresh = await api("/api/state");
-  Object.assign(state, {library: fresh.library, tile_px: fresh.tile_px, photos: fresh.photos});
-  showPhotos(); updateMatch(); updateFilters();
+  Object.assign(state, {library: fresh.library, tile_px: fresh.tile_px, photos: fresh.photos,
+                        films: fresh.films});
+  showPhotos(); showFilms(); updateMatch(); updateFilters();
 }
 
 function showJob(outputDir) {

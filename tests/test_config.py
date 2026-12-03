@@ -1,6 +1,13 @@
 import pytest
 
-from mosaic.config import Config, compute_layout, parse_aspect, shrink_layout, slugify
+from mosaic.config import (
+    Config,
+    compute_layout,
+    parse_aspect,
+    save_sources_enabled,
+    shrink_layout,
+    slugify,
+)
 
 
 def test_parse_aspect():
@@ -55,3 +62,43 @@ def test_config_defaults_and_overrides(tmp_path):
     assert src.slug == "film" and src.path == tmp_path / "film.mp4"
     assert cfg.extract_options(src)["skip_end_s"] == 60
     assert cfg.extract_options(src)["scene_threshold"] == 0.3
+
+
+def test_a_switched_off_film_stays_in_the_library(tmp_path):
+    cfg = Config.from_dict(
+        {"sources": [{"path": "a.mp4"}, {"path": "b.mp4", "enabled": False, "skip_end_s": 9}]},
+        tmp_path,
+    )
+    a, b = cfg.sources()
+    assert a.enabled and not b.enabled
+    assert "enabled" not in b.options and cfg.extract_options(b)["skip_end_s"] == 9
+    assert cfg.mosaic_sources() == [a]
+    assert cfg.sources(["b"]) == [b]  # extract, prepare and index still reach it
+    with pytest.raises(SystemExit, match="true or false"):
+        Config.from_dict({"sources": [{"path": "a.mp4", "enabled": "no"}]}, tmp_path).sources()
+
+
+def test_save_sources_enabled_keeps_the_rest(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        "sources:\n"
+        "  - name: My Film   # the long one\n"
+        "    path: a.mp4\n"
+        "  - b.mp4\n"
+        "wallpaper: {dpi: 100}  # keep me\n",
+        encoding="utf-8",
+    )
+    changed = save_sources_enabled(path, {"my-film": True, "b": False})
+    assert changed == ["sources.b.enabled"]
+    text = path.read_text(encoding="utf-8")
+    assert "name: My Film   # the long one" in text and "# keep me" in text
+    cfg = Config.load(path)
+    assert [(s.slug, s.enabled) for s in cfg.sources()] == [("my-film", True), ("b", False)]
+    assert cfg.sources()[1].path == tmp_path / "b.mp4"
+
+    assert save_sources_enabled(path, {"b": False}) == []
+    assert save_sources_enabled(path, {"my-film": False, "b": True}) == [
+        "sources.my-film.enabled",
+        "sources.b.enabled",
+    ]
+    assert [s.enabled for s in Config.load(path).sources()] == [False, True]
