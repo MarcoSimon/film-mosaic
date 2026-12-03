@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from mosaic.config import (
@@ -111,7 +113,7 @@ def test_an_old_config_is_migrated_into_a_default_project(tmp_path, capsys):
     path = tmp_path / "config.yaml"
     path.write_text(OLD_CONFIG, encoding="utf-8")
     cfg = Config.load(path)
-    assert "projects/default.yaml" in capsys.readouterr().out
+    assert str(Path("projects", "default.yaml")) in capsys.readouterr().out
     assert cfg.project == cfg.active == "default"
     assert list_projects(tmp_path) == ["default"]
     # The values are the same as before, read from two files now.

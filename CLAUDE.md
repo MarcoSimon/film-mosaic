@@ -16,7 +16,8 @@ specific to this project and wins wherever the two differ.
 
 ## Commands
 
-- `uv sync`: environment (needs `brew install ffmpeg vips`)
+- `uv sync`: environment (needs ffmpeg and libvips: `brew install ffmpeg vips`;
+  Linux and Windows in `README.md` → Setup)
 - `uv run pytest -q`: unit tests plus an end-to-end run on a synthetic
   ffmpeg test video (`tests/test_pipeline.py`, a few seconds)
 - `uv run ruff check src tests && uv run ruff format --check src tests`
@@ -101,6 +102,24 @@ specific to this project and wins wherever the two differ.
   group so Cancel can send SIGINT like Ctrl-C). They read the *saved* config,
   which is why saving is refused while a job runs. Progress is parsed from the
   `tqdm` lines the steps print anyway; keep a bar's `desc` free of `:` and `|`.
+- **Cancel differs per platform, in `jobs.py` alone.** `_group`, `_interrupt` and
+  `_kill` hold every difference: a process group with SIGINT/SIGKILL on macOS and
+  Linux, `CREATE_NEW_PROCESS_GROUP` with Ctrl-Break and `taskkill /T` on Windows
+  (a new group ignores Ctrl-C there, and `proc.kill()` would leave the workers
+  running). Python ends a process on Ctrl-Break without `KeyboardInterrupt`, so
+  `cli.main` calls `catch_break`; cleanup on interrupt therefore works alike. Steps
+  run with `PYTHONUTF8=1`, because a pipe on Windows is not UTF-8 and the steps
+  print `ΔE` and `×`. `tests/test_jobs.py` cancels a real step with a worker on
+  every CI platform.
+- **Every rename onto an existing file goes through `fileops.replace`**, never
+  `os.replace` or `Path.replace`: on Windows a rename fails while another process
+  holds the target open for a moment (the page reading `config.yaml` or an index
+  while a step writes it), and it retries. A move that must not overwrite uses
+  `fileops.move_new` (exclusive create), not `os.link`, which FAT and exFAT lack,
+  nor `os.rename`, which overwrites on macOS and Linux.
+- **libvips on Windows is the `pyvips-binary` wheel** (`pyvips[binary]` with a
+  `win32` marker in `pyproject.toml`); macOS and Linux use the system libvips. CI
+  runs ubuntu, macOS and Windows and is the only Windows test there is.
 - **`prepare` deletes the tiles folder under a running UI.** While `prepare`
   or `index` runs, and after either failed (`Session.broken`), everything that
   reads tiles answers 409 (`library_busy`). After `index` the session reloads

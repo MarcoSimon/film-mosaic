@@ -226,6 +226,11 @@ def render(
     write_placement(out_dir / "placement.csv", layout, index, assignment, ranges)
     del img
     if not keep_raw:
+        # libvips' operation cache still holds the canvas open, and Windows cannot
+        # delete an open file: empty the cache first.
+        size = pyvips.cache_get_max()
+        pyvips.cache_set_max(0)
+        pyvips.cache_set_max(size)
         raw.unlink(missing_ok=True)
 
     print(f"mosaic         {out_dir / 'mosaic.tif'}  ({_size(out_dir / 'mosaic.tif')})")

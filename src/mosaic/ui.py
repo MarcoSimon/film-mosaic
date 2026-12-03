@@ -477,11 +477,12 @@ class Session:
                 "size": [w, h]}  # fmt: skip
 
     def _config_value(self, path: Path) -> str:
-        """A target path as the config should hold it: relative to the config if inside."""
+        """A path as the config should hold it: relative to the config if inside, and
+        with forward slashes, which every platform reads (Windows included)."""
         try:
-            return str(path.relative_to(self.cfg.base_dir))
+            return path.relative_to(self.cfg.base_dir).as_posix()
         except ValueError:
-            return str(path)
+            return path.as_posix()
 
     def _target_key(self, name: str) -> tuple[str, int]:
         """Name plus modification time: a file deleted and replaced under the same
@@ -630,7 +631,7 @@ class Session:
         return out
 
     def delete_target(self, body: dict[str, Any]) -> dict[str, Any]:
-        """Move a target image to the system trash, from where Finder can restore it.
+        """Move a target image to the system trash, from where it can be restored.
 
         A target any project names is refused: ``mosaic render`` would fail there.
         Its crop is dropped from every project that has one.
