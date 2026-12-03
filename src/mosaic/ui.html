@@ -200,11 +200,13 @@
     <label>Min distance (cells)</label>
     <div class="row"><input type="range" id="min_distance_cells_r" min="0" max="15" step="1">
       <input type="number" id="min_distance_cells" min="0" max="50" step="1"></div>
+    <div class="hint">Equal tiles stay at least this many cells apart; 0 and 1 allow neighbours.</div>
   </div>
   <div class="ctl">
     <label>Candidates</label>
     <div class="row"><input type="range" id="candidates_r" min="1" max="512" step="1">
       <input type="number" id="candidates" min="1" max="4096" step="1"></div>
+    <div class="hint">Closest-colour tiles each cell tries before the whole library is searched. More is slower.</div>
   </div>
   <div class="ctl">
     <label>Tint</label>
@@ -216,6 +218,7 @@
     <label>Seed</label>
     <div class="row"><input type="number" id="seed" min="0" step="1" style="width:110px">
       <button id="reseed" type="button">New seed</button></div>
+    <div class="hint">Fixes the random order the cells are filled in: same seed, same mosaic.</div>
   </div>
 
   <h2>Prepare filters</h2>
@@ -225,33 +228,38 @@
     <label>Min mean luma</label>
     <div class="row"><input type="range" id="min_mean_luma_r" min="0" max="80" step="1">
       <input type="number" id="min_mean_luma" min="0" max="255" step="1"></div>
+    <div class="hint">Tiles darker than this on average (0–255) are rejected as dark.</div>
   </div>
   <div class="ctl">
     <label>Max mean luma</label>
     <div class="row"><input type="range" id="max_mean_luma_r" min="180" max="255" step="1">
       <input type="number" id="max_mean_luma" min="0" max="255" step="1"></div>
+    <div class="hint">Tiles brighter than this on average (0–255) are rejected as bright.</div>
   </div>
   <div class="ctl">
     <label>Max dark fraction</label>
     <div class="row"><input type="range" id="max_dark_fraction_r" min="0.3" max="1" step="0.01">
       <input type="number" id="max_dark_fraction" min="0" max="1" step="0.01"></div>
+    <div class="hint">Tiles with a larger share of near-black pixels are rejected as dark.</div>
   </div>
   <div class="ctl">
     <label>Min luma std (contrast)</label>
     <div class="row"><input type="range" id="min_luma_std_r" min="0" max="60" step="1">
       <input type="number" id="min_luma_std" min="0" max="255" step="1"></div>
+    <div class="hint">Brightness spread below which a tile is too flat (low contrast).</div>
   </div>
   <div class="ctl">
     <label>Min sharpness</label>
     <div class="row"><input type="range" id="min_sharpness_r" min="0" max="300" step="1">
       <input type="number" id="min_sharpness" min="0" step="1"></div>
+    <div class="hint">Edge strength (variance of the Laplacian) below which a tile is blurry.</div>
   </div>
   <div class="ctl">
     <label>Dedupe distance
       <span class="check"><input type="checkbox" id="dedupe_enabled"> on</span></label>
     <div class="row"><input type="range" id="dedupe_max_distance_r" min="0" max="30" step="1">
       <input type="number" id="dedupe_max_distance" min="0" max="256" step="1"></div>
-    <div class="hint">pHash Hamming distance; the sharpest of a group stays.</div>
+    <div class="hint">Tiles whose image hashes differ in at most this many bits are near-duplicates; the sharpest stays.</div>
   </div>
 </aside>
 
