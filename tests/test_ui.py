@@ -209,10 +209,13 @@ def test_save_keeps_comments(server, project):
     assert status == 200
     res = json.loads(res)
     assert "render.tint" in res["changed"] and "prepare.filters.min_sharpness" in res["changed"]
-    text = (project / "config.yaml").read_text(encoding="utf-8")
+    # The project's values go into its file, the library's into config.yaml.
+    text = (project / "projects" / "default.yaml").read_text(encoding="utf-8")
     assert re.search(r"max_uses_per_tile: null +# a number \| null = unlimited", text)
+    assert "target: targets/target.jpg" in text and "min_sharpness" not in text
+    text = (project / "config.yaml").read_text(encoding="utf-8")
     assert re.search(r"min_sharpness: 12 +# noise tiles are sharp anyway; keep the comment", text)
-    assert "target: targets/target.jpg" in text
+    assert "render" not in text
     cfg = Config.load(project / "config.yaml")
     assert cfg["render"]["tint"] == 0.25 and cfg["render"]["min_distance_cells"] == 2
     assert session.state()["render"]["tint"] == 0.25
@@ -321,7 +324,7 @@ def test_delete_refuses_the_saved_target_and_unknown_names(server, project, tras
     base, session = server
     assert session.state()["saved_target"] == "target.jpg"
     status, body = call(base + "/api/targets/delete", {"name": "target.jpg"})
-    assert status == 400 and b"config.yaml" in body
+    assert status == 400 and b"target of project default" in body
     assert (project / "targets" / "target.jpg").exists()
     for name in ("missing.png", "../config.yaml", None):
         assert call(base + "/api/targets/delete", {"name": name})[0] == 400
@@ -418,7 +421,7 @@ def test_apply_without_tile_changes_renders(server, project):
     assert status == 200 and res["job"]["steps"] == ["index", "render"]
     job = wait(session)
     assert job["state"] == "done", "\n".join(job["log"])
-    assert (project / "output" / "mosaic.tif").exists()
+    assert (project / "output" / "default" / "mosaic.tif").exists()
     assert not (project / "work" / "render" / "canvas.raw").exists()
     assert session.generation == 0  # the index was up to date: nothing to reload
     assert Config.load(project / "config.yaml")["render"]["max_uses_per_tile"] is None
@@ -444,7 +447,7 @@ def test_apply_with_new_filters_asks_then_rebuilds(server, frames):
     assert 0 < len(session.index) < before
     assert len(session.index) == sum(r["status"] == "ok" for r in session.films["film"][0])
     assert call(base + "/api/match", MATCH)[0] == 200
-    assert (frames / "output" / "mosaic.tif").exists()
+    assert (frames / "output" / "default" / "mosaic.tif").exists()
 
 
 def test_apply_with_new_tile_size_names_the_reason(server):
@@ -605,13 +608,19 @@ def test_switching_the_photos_on_and_off(server, project):
         "photos were added, changed or removed since they were cut into tiles"
     ]
 
-    status, body = call(base + "/api/apply", values(session, photos={"enabled": False}))
-    assert status == 200 and json.loads(body)["job"]["steps"] == ["index", "render"]
-    job = wait(session)
-    assert job["state"] == "done", "\n".join(job["log"])
-    assert session.generation == 2
-    assert "photos" not in session.films and "Photos" not in session.index.films
-    assert (project / "work" / "tiles" / "photos" / "tiles.csv").exists()  # kept for later
+    # Prepared once, the photos stay in the library: the switch is live, like a film's.
+    off = values(session, photos={"enabled": False})
+    assert session.plan(off) == (["index", "render"], [])
+    status, body = call(base + "/api/match", {**MATCH, "photos": {"enabled": False}})
+    assert status == 200 and used_films(session) == {"film"}
+    status, body = call(base + "/api/match", {**MATCH, "photos": {"enabled": True}})
+    assert status == 200 and "photos" in used_films(session)
+    assert session.generation == 1  # no reload for either
+    status, body = call(base + "/api/save", off)
+    assert status == 200 and not Config.load(project / "config.yaml").photos_enabled
+    assert session.refresh() is False and session.photos_loaded
+    status, body = call(base + "/api/match", MATCH)  # without a choice: the saved one
+    assert "photos" not in used_films(session)
 
 
 def used_films(session):
@@ -662,10 +671,12 @@ def test_the_film_switch_is_checked(films):
 def test_saving_a_film_switch_writes_the_config(films, project):
     base, session = films
     status, body = call(base + "/api/save", values(session, films={"second": False}))
-    assert status == 200 and "sources.second.enabled" in json.loads(body)["changed"]
+    assert status == 200 and "films.second" in json.loads(body)["changed"]
     text = (project / "config.yaml").read_text(encoding="utf-8")
     assert "- name: Second     # a copy of the first film's tiles" in text
-    assert "enabled: false" in text and "# noise tiles are sharp anyway" in text
+    assert "enabled: false" not in text and "# noise tiles are sharp anyway" in text
+    project_file = project / "projects" / "default.yaml"
+    assert "films_off:\n  - Second" in project_file.read_text(encoding="utf-8")
     cfg = Config.load(project / "config.yaml")
     assert [s.slug for s in cfg.sources()] == ["film", "second"]  # still in the library
     assert [s.slug for s in cfg.mosaic_sources()] == ["film"]
@@ -681,8 +692,8 @@ def test_saving_a_film_switch_writes_the_config(films, project):
     assert status == 400 and Config.load(project / "config.yaml").mosaic_sources()
 
     status, body = call(base + "/api/save", values(session, films={"second": True}))
-    assert status == 200 and json.loads(body)["changed"] == ["sources.second.enabled"]  # only
-    assert "enabled: true" in (project / "config.yaml").read_text(encoding="utf-8")
+    assert status == 200 and json.loads(body)["changed"] == ["films.second"]  # only
+    assert "films_off" not in project_file.read_text(encoding="utf-8")
     assert len(Config.load(project / "config.yaml").mosaic_sources()) == 2
 
 
@@ -803,7 +814,7 @@ def test_saving_crops_writes_them_per_target(server, project):
         f"render.target_crops.{name}",
         "render.target_crops.target.jpg",
     ]
-    text = (project / "config.yaml").read_text(encoding="utf-8")
+    text = (project / "projects" / "default.yaml").read_text(encoding="utf-8")
     assert "# a number | null = unlimited" in text and "gone.jpg" not in text
     assert session.state()["target_crops"] == {
         "target.jpg": {"center": [0.3, 0.5], "zoom": 1.5},
@@ -835,7 +846,7 @@ def test_deleting_a_target_drops_its_crop(server, project, trash):
     assert name in session.state()["target_crops"]
     status, _ = call(base + "/api/targets/delete", {"name": name})
     assert status == 200 and session.state()["target_crops"] == {}
-    assert name not in (project / "config.yaml").read_text(encoding="utf-8")
+    assert name not in (project / "projects" / "default.yaml").read_text(encoding="utf-8")
     # A new upload under the freed name starts centred.
     assert upload(base, png("blue"), "red.png")[1]["name"] == name
     assert session.state()["target_crops"] == {}
@@ -844,8 +855,183 @@ def test_deleting_a_target_drops_its_crop(server, project, trash):
 def test_the_command_line_uses_the_saved_crop(project, capsys):
     from mosaic.cli import main
 
-    with (project / "config.yaml").open("a", encoding="utf-8") as fh:
+    with (project / "projects" / "default.yaml").open("a", encoding="utf-8") as fh:
         fh.write("  target_crops:\n    target.jpg: {center: [0.2, 0.5], zoom: 2}\n")
     main(["-c", str(project / "config.yaml"), "coverage", "--out", str(project / "cov")])
     assert "target crop    centre 0.20, 0.50, zoom 2.00" in capsys.readouterr().out
     assert (project / "cov" / "coverage_library.jpg").exists()
+
+
+# ---------------------------------------------------------------------- projects
+
+
+def project_file(project, name="default"):
+    return project / "projects" / f"{name}.yaml"
+
+
+def test_a_new_project_keeps_its_own_values_over_the_same_library(films, project, capsys):
+    from mosaic.cli import main
+
+    base, session = films
+    state = session.state()
+    assert (state["project"], state["projects"]) == ("default", ["default"])
+    assert state["project_file"] == "projects/default.yaml"
+    index = session.index
+    red = upload(base, png("red"), "red.png")[1]["name"]
+
+    # "Save as": the page's values, unsaved ones included, under a new name.
+    body = values(session, render={"target": red, "tint": 0.25},
+                  wallpaper={"width_mm": 300, "height_mm": 170})  # fmt: skip
+    body |= {"films": {"second": False}, "crops": {red: {"center": [0.5, 0.5], "zoom": 2}}}
+    status, res = call(base + "/api/projects/new", {"name": "Small Wall", "values": body})
+    st = json.loads(res)
+    assert status == 200 and st["project"] == "small-wall"
+    assert st["projects"] == ["default", "small-wall"]
+    assert st["render"]["target"] == red and st["wallpaper"]["height_mm"] == 170
+    assert [f["enabled"] for f in st["films"]] == [True, False]
+    assert st["target_crops"] == {red: {"center": [0.5, 0.5], "zoom": 2.0}}
+    assert "project: small-wall" in (project / "config.yaml").read_text(encoding="utf-8")
+    # The old project stays as it was saved; the library was not loaded again.
+    default = Config.load(project / "config.yaml", "default")
+    assert default["render"]["tint"] != 0.25 and default["wallpaper"]["height_mm"] == 200
+    assert not default.films_off and session.index is index and session.generation == 0
+    # The new file started as a copy, so its comments came along.
+    assert "# a number | null = unlimited" in project_file(project, "small-wall").read_text()
+
+    # Switching back loads the other values, again without a reload.
+    status, res = call(base + "/api/projects/switch", {"name": "default"})
+    st = json.loads(res)
+    assert status == 200 and st["project"] == "default" and st["render"]["target"] == "target.jpg"
+    assert [f["enabled"] for f in st["films"]] == [True, True]
+    assert session.index is index and session.generation == 0 and session.jobs.project == "default"
+
+    # The command line renders either one, each into its own output folder.
+    cfg = ["-c", str(project / "config.yaml")]
+    main([*cfg, "coverage"])
+    out_default = capsys.readouterr().out
+    main([*cfg, "-p", "small-wall", "coverage"])
+    out_small = capsys.readouterr().out
+    assert (project / "output" / "default" / "coverage_library.jpg").exists()
+    assert (project / "output" / "small-wall" / "coverage_library.jpg").exists()
+    assert "target crop    centre 0.50, 0.50, zoom 2.00" in out_small
+    assert "target crop" not in out_default
+    lib = re.compile(r"library +(\d+) tiles")
+    assert int(lib.search(out_default)[1]) == 2 * int(lib.search(out_small)[1])
+
+    main([*cfg, "projects"])
+    listing = capsys.readouterr().out
+    assert "* default " in listing and "  small-wall " in listing
+    assert "red.png · 300 × 170 mm at 30 dpi · 1 film(s) off" in listing
+
+
+def test_render_refuses_tiles_cut_for_another_projects_size(server, project):
+    from mosaic.cli import main
+
+    base, session = server
+    status, _ = call(
+        base + "/api/projects/new",
+        {"name": "fine", "values": values(session, wallpaper={"width_mm": 300, "height_mm": 200,
+                                                              "dpi": 60})},
+    )  # fmt: skip
+    assert status == 200
+    # The page previews it at once, but says that render needs new tiles.
+    assert session.state()["layout"]["needs_prepare"]
+    assert session.plan(values(session))[0][0] == "prepare"
+    with pytest.raises(SystemExit, match="re-run 'mosaic prepare'"):
+        main(["-c", str(project / "config.yaml"), "render", "--grid", "2x2"])
+    # The project whose size the tiles were cut for still renders.
+    main(["-c", str(project / "config.yaml"), "-p", "default", "render", "--grid", "2x2"])
+    assert (project / "output" / "default" / "mosaic.tif").exists()
+    assert not (project / "output" / "fine").exists()
+
+
+def test_rename_and_delete_projects(server, project, trash):
+    base, session = server
+    status, body = call(base + "/api/projects/delete", {"name": "default"})
+    assert status == 400 and b"last project" in body
+    call(base + "/api/projects/new", {"name": "b"})
+    (project / "output" / "b").mkdir(parents=True)
+    (project / "output" / "b" / "mosaic.tif").write_bytes(b"x")
+
+    for old, new in (("b", "default"), ("b", "../.."), ("../config", "c"), ("b", None)):
+        assert call(base + "/api/projects/rename", {"name": old, "new_name": new})[0] == 400
+    status, body = call(base + "/api/projects/rename", {"name": "b", "new_name": "Hall C"})
+    st = json.loads(body)
+    assert status == 200 and st["project"] == "hall-c" and st["projects"] == ["default", "hall-c"]
+    assert project_file(project, "hall-c").exists() and not project_file(project, "b").exists()
+    assert (project / "output" / "hall-c" / "mosaic.tif").exists()  # the renders moved along
+    assert session.cfg.output_dir == project / "output" / "hall-c"
+
+    status, body = call(base + "/api/projects/delete", {"name": "hall-c"})
+    st = json.loads(body)
+    assert status == 200 and st["project"] == "default" and st["projects"] == ["default"]
+    assert (trash / "hall-c.yaml").exists()
+    assert (project / "output" / "hall-c" / "mosaic.tif").exists()  # renders stay
+    assert "project: default" in (project / "config.yaml").read_text(encoding="utf-8")
+    assert call(base + "/api/projects/switch", {"name": "hall-c"})[0] == 400
+
+
+def test_a_target_any_project_uses_cannot_be_deleted(server, project, trash):
+    base, session = server
+    red = upload(base, png("red"), "red.png")[1]["name"]
+    blue = upload(base, png("blue"), "blue.png")[1]["name"]
+    crop = {blue: {"center": [0.5, 0.5], "zoom": 2}}
+    call(base + "/api/save", {**values(session), "crops": crop})
+    body = {**values(session, render={"target": red}), "crops": crop}
+    call(base + "/api/projects/new", {"name": "red", "values": body})
+    call(base + "/api/projects/switch", {"name": "default"})
+
+    status, body = call(base + "/api/targets/delete", {"name": red})
+    assert status == 400 and b"target of project red" in body and not any(trash.iterdir())
+    # One that no project names goes, and its crop leaves every project.
+    status, _ = call(base + "/api/targets/delete", {"name": blue})
+    assert status == 200 and (trash / blue).exists()
+    for name in ("default", "red"):
+        assert blue not in project_file(project, name).read_text(encoding="utf-8")
+
+
+def test_project_changes_are_refused_while_a_job_runs(server):
+    base, session = server
+    session.jobs.command = lambda step: [sys.executable, "-c", SLOW_STEP]
+    call(base + "/api/projects/new", {"name": "b"})
+    status, _ = call(base + "/api/apply", values(session))
+    assert status == 200 and session.jobs.running
+    requests = [("switch", {"name": "default"}), ("new", {"name": "c"}),
+                ("rename", {"name": "b", "new_name": "c"}), ("delete", {"name": "b"})]  # fmt: skip
+    for path, body in requests:
+        status, res = call(f"{base}/api/projects/{path}", body)
+        assert status == 409 and b"job is running" in res, path
+    call(base + "/api/job/cancel", {})
+    wait(session, 15)
+    assert session.cfg.project == "b" and session.projects() == ["b", "default"]
+
+
+def test_values_for_another_project_are_not_saved(server, project):
+    base, session = server
+    call(base + "/api/projects/new", {"name": "b"})
+    body = {**values(session, render={"tint": 0.3}), "project": "default"}
+    for path in ("/api/save", "/api/apply"):
+        status, res = call(base + path, body)
+        assert status == 409 and b"b is active now" in res
+    assert Config.load(project / "config.yaml", "default")["render"]["tint"] != 0.3
+    assert call(base + "/api/save", {**body, "project": "b"})[0] == 200
+
+
+def test_a_project_changed_outside_the_page_is_picked_up(server, project):
+    from mosaic.config import save_project_choice, save_values
+
+    base, session = server
+    assert session.refresh() is False
+    save_values(project_file(project), {"render.tint": 0.27})  # an editor
+    status, body = call(base + "/api/job")
+    st = json.loads(body)
+    assert st["project_generation"] == 1 and st["generation"] == 0  # values, not the library
+    assert session.cfg["render"]["tint"] == 0.27
+    assert session.refresh() is False
+
+    shutil.copy(project_file(project), project_file(project, "other"))
+    save_values(project_file(project, "other"), {"render.tint": 0.05})
+    save_project_choice(project / "config.yaml", "other")  # e.g. "mosaic -p other ui"
+    st = json.loads(call(base + "/api/job")[1])
+    assert st["project"] == "other" and st["project_generation"] == 2
+    assert session.cfg["render"]["tint"] == 0.05 and session.jobs.project == "other"

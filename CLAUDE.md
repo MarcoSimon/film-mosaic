@@ -25,6 +25,32 @@ specific to this project and wins wherever the two differ.
 
 ## Things that are easy to get wrong
 
+- **The config is a library plus a project.** `config.yaml` holds what makes
+  frames, tiles and the index (`paths`, `sources`, `extract`, `prepare`,
+  `index`, `tile`); `projects/<slug>.yaml` holds one mosaic (`config.PROJECT_KEYS`:
+  `wallpaper`, `render`, `coverage`, `photos`, `films_off`). `Config.load` merges
+  the active one (`project:` in config.yaml, or `-p`) into one `data`, so code
+  reads `cfg["render"]` as before; a project key in config.yaml, or a library key
+  in a project, is refused rather than silently ignored. **Writes must go to the
+  right file**: `save_settings` routes dotted keys, crops and `films_off` go to
+  `cfg.project_path`. A new setting belongs to the project only if it cannot
+  change tiles. `cfg.output_dir` is `output/<project>/`. A config.yaml without
+  `project:` is migrated on load (`migrate_config`, with a `.pre-projects` backup).
+- **A film is switched off per project, by name, in `films_off`**: a list of the
+  films *off*, so a film added later is on everywhere. A source with `enabled:`
+  is refused after migration.
+- **The photos stay in the library once prepared** (`Config.photos_in_library`:
+  switched on here, or `work/tiles/photos/tiles.csv` exists), so their switch is
+  live per project like a film's (`Session.mosaic(films, photos)`).
+- **The UI's session keeps the library across projects.** `switch_project` and
+  `_load_project` replace `cfg` only; `load_index` is called without an expected
+  tile size, because projects may differ in it (`describe`'s `needs_prepare`, and
+  `render`'s own check, catch it). `refresh` reloads the library when sources or
+  index files changed and only the project when its file or the named project
+  changed (`project_generation`). Save and apply carry `project`, and the server
+  refuses values meant for a project that is no longer active. Project changes,
+  like saves, are refused while a job runs; jobs run with `-p`.
+
 - **Tiles are prepared for one pixel size.** `layout().tile_w_px/tile_h_px` is
   the largest cell; cells in `exact` mode are 0–1 px smaller and get a centre
   crop at render time. Changing dpi, tile width, aspect or `fit` means
@@ -60,8 +86,8 @@ specific to this project and wins wherever the two differ.
   `prepare.reject_reasons` that `prepare` uses. `prepare` classifies on the
   values rounded to the 4 decimals the CSV holds, so both agree exactly; keep
   it that way when adding a filter (its measurement must go into `tiles.csv`).
-- **`config.yaml` is written with ruamel.yaml** (`config.save_values`), never
-  PyYAML, which would drop every comment. Reading stays on PyYAML.
+- **`config.yaml` and the project files are written with ruamel.yaml**
+  (`config.save_values`), never PyYAML, which would drop every comment. Reading stays on PyYAML.
 - **The UI server binds to 127.0.0.1 and checks `Host` and the JSON content
   type** on every request, because it writes the config and serves files.
   Tiles are served only by the name `tiles.csv` gives them, target thumbnails
@@ -99,12 +125,12 @@ specific to this project and wins wherever the two differ.
   crop is part of the target and match cache keys, and deleting a target drops its
   entry.
 - **Deleting a target goes through `send2trash`**, never `unlink`, and refuses
-  the target `config.yaml` names. Tests replace `mosaic.ui.send2trash` (fixture
+  a target any project names; its crop is dropped from every project. Tests replace `mosaic.ui.send2trash` (fixture
   `trash`): a test run must not fill the real Trash. The target caches are keyed
   by name *and* mtime, because a deleted name can be taken by a new upload.
 - **The photo folder is a source without frames.** `Config.sources()` appends
-  it (name `Photos`, slug `photos`, reserved for it) when `photos.enabled` is
-  set. `prepare` reads the photos straight from `paths.photos_dir`, each one
+  it (name `Photos`, slug `photos`, reserved for it) when the project switches
+  it on or its tiles are prepared. `prepare` reads the photos straight from `paths.photos_dir`, each one
   whole and turned upright by its EXIF orientation, with no black-bar
   detection; there is no `extract` step and no `work/frames/photos/`. Its
   `meta.json` holds the median photo's picture area (`"picture": "median
@@ -118,7 +144,7 @@ specific to this project and wins wherever the two differ.
 - **Switching the photos changes the sources, not an index file.** After
   `index` the session reloads when `cfg.sources()` differs from
   `Session.sources` as well as when an index file changed.
-- **A switched-off film (`enabled: false`) is in the library, not the mosaic.**
+- **A switched-off film (`films_off`) is in the library, not the mosaic.**
   `cfg.sources()` returns every source and feeds `extract`, `prepare` and
   `index`; `cfg.mosaic_sources()` drops the switched-off films and is what
   `load_index` uses by default, so `render`, `coverage` and the tile summary
@@ -129,9 +155,9 @@ specific to this project and wins wherever the two differ.
   switch therefore needs no reload. The page keeps the choice in its own
   `filmOn` and shows it in a panel built for a hundred films (search,
   All/None on the shown ones, per-film use from `match`'s `films`); the panel
-  is rebuilt only on open, search and All/None, so a click keeps focus. Unlike the films, the photo switch is still
-  not live, because the photos are only cut when switched on.
-  `config.save_sources_enabled` writes the switch, again with ruamel.yaml.
+  is rebuilt only on open, search and All/None, so a click keeps focus. The
+  photo switch is live the same way once the photos are prepared.
+  `config.save_films_off` writes the switch into the project, with ruamel.yaml.
 - **libvips stores resolution in pixels per mm**, not dpi (`render.open_canvas`
   divides by 25.4). `tiffsave(resunit="inch")` converts on write.
 - **Scene detection that finds nothing makes ffmpeg exit non-zero** ("Could not
@@ -157,7 +183,7 @@ specific to this project and wins wherever the two differ.
 
 ## Data
 
-`work/`, `output/`, `targets/`, `photos/` and `config.yaml` are git-ignored: films, frames,
+`work/`, `output/`, `targets/`, `photos/`, `projects/` and `config.yaml` are git-ignored: films, frames,
 tiles and renders are local and large (one film ≈ 200 MB of frames and tiles,
 one full render ≈ 1.4 GB plus a 1 GB temporary canvas).
 

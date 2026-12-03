@@ -102,7 +102,7 @@ def test_the_command_ranks_named_films_by_range_and_draws_bars(library, capsys):
     out = capsys.readouterr().out
     assert out.index("Forest") < out.index("Fire") and "Fog" not in out
     assert out.count("Fire ") == 1  # named twice, shown once
-    bars = library / "output" / "profile"
+    bars = library / "output" / "default" / "profile"
     assert sorted(p.name for p in bars.iterdir()) == ["fire.png", "forest.png"]
     with Image.open(bars / "forest.png") as im:
         # The bar starts with the largest range, in its colour.

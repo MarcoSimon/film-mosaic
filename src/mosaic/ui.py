@@ -14,6 +14,11 @@ fetch cannot send that without a CORS preflight, which is never answered).
 them) and ``render`` as subprocesses through ``jobs.JobRunner``. While
 ``prepare`` or ``index`` runs, the tiles on disk and the index in memory do not
 match, so everything that reads tiles answers 409 until the session has reloaded.
+
+The page works on one **project** at a time (``config.Config.load``): switching
+loads its values and matches again, but keeps the library, which every project
+shares. A save writes a project's values into its file and the library's (the
+filters) into config.yaml.
 """
 
 from __future__ import annotations
@@ -22,6 +27,7 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 import re
 import threading
 import time
@@ -50,9 +56,13 @@ from .config import (
     Source,
     TargetCrop,
     compute_layout,
-    save_sources_enabled,
+    list_projects,
+    project_path,
+    project_slug,
+    save_films_off,
+    save_project_choice,
+    save_settings,
     save_target_crops,
-    save_values,
 )
 from .imaging import lab_to_rgb
 from .index import TileIndex, index_path, load_index
@@ -161,28 +171,32 @@ class Session:
         # Pipeline steps started by Save and apply, and what they left behind:
         # ``broken`` says why the tiles on disk no longer match the loaded index.
         self.jobs = JobRunner(self.config_path, self._after_step)
+        self.jobs.project = self.cfg.project
         self._apply_lock = threading.Lock()
         self.broken: str | None = None
         self.generation = 0  # counts reloads, so the page knows to refresh
+        # Counts loads of the project's values from outside the page (another
+        # project named in config.yaml, its file edited), so the page takes them.
+        self.project_generation = 0
         self._index_stamp = self.index_stamp()
-        # The library on disk as the session last saw it, to notice what the
-        # command line changes behind its back (``refresh``).
-        self._seen = (self.sources, self._index_stamp)
+        # The library and the project on disk as the session last saw them, to
+        # notice what the command line or an editor changes behind its back (``refresh``).
+        self._seen = self._stamp()
 
     def _load(self) -> None:
         """Config, index and tiles.csv from disk, with empty caches."""
         self.cfg = Config.load(self.config_path)
         self.cfg.target_crops  # noqa: B018 - a broken entry stops here, with its reason
-        # The layout the tiles were prepared for. The page may try another wallpaper
-        # size: matching and the preview only need the tiles' colours and aspect,
-        # so that works live; only the full render needs tiles at the new pixel size.
+        # The active project's layout. Another project, or another size tried on the
+        # page, may need tiles of another pixel size: matching and the preview only
+        # need the tiles' colours and aspect, so that works live; only the full
+        # render needs tiles at the new pixel size (``describe``'s needs_prepare).
         self.layout = self.cfg.layout()
-        # Every source, switched-off films included: the page switches films on and
-        # off live, by matching on a subset of this index (``mosaic``).
-        self.index = load_index(
-            self.cfg, (self.layout.tile_w_px, self.layout.tile_h_px), self.cfg.sources()
-        )
-        self._subsets: dict[frozenset[str], tuple[TileIndex, np.ndarray]] = {}
+        # Every source, switched-off films and prepared photos included: the page
+        # switches them on and off live, by matching on a subset of this index.
+        self.index = load_index(self.cfg, None, self.cfg.sources())
+        self.photos_loaded = PHOTOS_SLUG in set(self.index.slugs)
+        self._subsets: dict[tuple[frozenset[str], bool], tuple[TileIndex, np.ndarray]] = {}
         self._thumbs: dict[tuple[int, int], Thumbnails] = {}
         self._targets: dict[tuple[tuple[str, int], Layout, TargetCrop], Target] = {}
         self._last: tuple[tuple, Assignment] | None = None
@@ -217,7 +231,31 @@ class Session:
             self.broken = None
             self.generation += 1
             self._index_stamp = self.index_stamp()
-            self._seen = (self.sources, self._index_stamp)
+            self.jobs.project = self.cfg.project
+            self._seen = self._stamp()
+
+    def _load_project(self, cfg: Config) -> None:
+        """Take another project's values (or the same one's, changed); the library stays."""
+        cfg.target_crops  # noqa: B018 - a broken entry stops here, with its reason
+        with self.lock:
+            self.cfg = cfg
+            self.layout = cfg.layout()
+            self._last = None
+            self.jobs.project = cfg.project
+
+    def _project_stamp(self, cfg: Config) -> tuple[str | None, int]:
+        path = cfg.project_path
+        return cfg.project, path.stat().st_mtime_ns if path.exists() else 0
+
+    def _stamp(self, cfg: Config | None = None) -> tuple[Any, ...]:
+        """What ``refresh`` compares: the library's sources and index files, and the
+        project config.yaml names with its file's time."""
+        cfg = cfg or self.cfg
+        return (
+            tuple(src.slug for src in cfg.sources()),
+            self.index_stamp(cfg),
+            self._project_stamp(cfg),
+        )
 
     def index_stamp(self, cfg: Config | None = None) -> tuple[tuple[str, int], ...]:
         """The modification times of the index files, to tell whether ``index`` wrote any."""
@@ -228,24 +266,25 @@ class Session:
             stamps.append((src.slug, p.stat().st_mtime_ns if p.exists() else 0))
         return tuple(stamps)
 
-    def disk_stamp(self) -> tuple[tuple[str, ...], tuple[tuple[str, int], ...]] | None:
-        """The sources config.yaml lists now and the times of their index files.
+    def disk_stamp(self) -> tuple[Any, ...] | None:
+        """``_stamp`` of the config on disk now.
 
-        None while the config cannot be read, e.g. an editor halfway through saving it.
+        None while it cannot be read, e.g. an editor halfway through saving it.
         """
         try:
-            cfg = Config.load(self.config_path)
-            return tuple(src.slug for src in cfg.sources()), self.index_stamp(cfg)
+            return self._stamp(Config.load(self.config_path))
         except (OSError, YAMLError, SystemExit):
             return None
 
     def refresh(self) -> bool:
-        """Load the library again if it changed outside the page; whether it did.
+        """Load what changed outside the page; whether anything did.
 
         A new film goes through ``mosaic extract``, ``prepare`` and ``index`` on the
         command line, which the page's jobs never see. Its new source in config.yaml
-        or the index file ``index`` writes tells the session to reload. Skipped while
-        a job runs: ``_after_step`` keeps up with those.
+        or the index file ``index`` writes tells the session to reload the library.
+        A project file edited by hand, or another project named in config.yaml,
+        only loads the project's values. Skipped while a job runs: ``_after_step``
+        keeps up with those.
         """
         if not self._apply_lock.acquire(blocking=False):
             return False  # a job is being started
@@ -255,12 +294,115 @@ class Session:
             stamp = self.disk_stamp()
             if stamp is None or stamp == self._seen:
                 return False
+            library = stamp[:2] != self._seen[:2]
             self._seen = stamp  # a library that does not load is not tried again
-            with contextlib.suppress(RuntimeError):  # ``broken`` says why; the page shows it
-                self.reload()
+            if library:
+                with contextlib.suppress(RuntimeError):  # ``broken`` says why; the page shows it
+                    self.reload()
+            else:
+                with contextlib.suppress(OSError, YAMLError, SystemExit):
+                    self._load_project(Config.load(self.config_path))
+                    self.project_generation += 1
             return True
         finally:
             self._apply_lock.release()
+
+    # ----------------------------------------------------------------- projects
+
+    def projects(self) -> list[str]:
+        return list_projects(self.cfg.base_dir)
+
+    def _known_project(self, name: Any) -> str:
+        if not isinstance(name, str) or name not in self.projects():
+            raise ValueError(f"unknown project {name!r}")
+        return name
+
+    def _new_name(self, name: Any) -> str:
+        slug = project_slug(name) if isinstance(name, str) else ""
+        if not slug:
+            raise ValueError("give the project a name with letters or digits")
+        if slug in self.projects():
+            raise ValueError(f"there is a project named {slug} already")
+        return slug
+
+    def _idle(self, what: str) -> None:
+        if self.jobs.running:
+            raise Conflict(f"a job is running: {what} once it has finished or been cancelled")
+
+    def _activate(self, slug: str) -> None:
+        """Make a project the page's and config.yaml's; refused if its file is broken."""
+        try:
+            cfg = Config.load(self.config_path, slug)
+            cfg.target_crops  # noqa: B018
+        except SystemExit as exc:
+            raise ValueError(f"project {slug} cannot be read: {exc}") from exc
+        save_project_choice(self.config_path, slug)
+        cfg.active = slug
+        self._load_project(cfg)
+        self._seen = self.disk_stamp() or self._seen
+
+    def switch_project(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Work on another project: its values, matched again; the library stays loaded."""
+        name = self._known_project(body.get("name"))
+        with self._apply_lock:
+            self._idle("switch projects")
+            self._activate(name)
+        return self.state()
+
+    def new_project(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Save as: a new project with the page's values, which becomes the active one.
+
+        It starts as a copy of the active project's file as last saved, so the
+        values the page does not show (strips, proof, ...) come along; then the
+        page's values (``values``, a save request) are written into it. The old
+        project stays as it was saved.
+        """
+        slug = self._new_name(body.get("name"))
+        values = body.get("values")
+        with self._apply_lock:
+            self._idle("create a project")
+            parsed = self._parse_save(values) if values is not None else None
+            path = project_path(self.cfg.base_dir, slug)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("xb") as fh:  # never over a file that appeared meanwhile
+                fh.write(self.cfg.project_path.read_bytes())
+            self._activate(slug)
+            if parsed is not None:
+                self._write_save(parsed)
+        return self.state()
+
+    def rename_project(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Rename a project's file, and its output folder when the new name is free."""
+        old = self._known_project(body.get("name"))
+        new = self._new_name(body.get("new_name"))
+        with self._apply_lock:
+            self._idle("rename a project")
+            src, dst = project_path(self.cfg.base_dir, old), project_path(self.cfg.base_dir, new)
+            os.link(src, dst)  # fails rather than replace a file that appeared meanwhile
+            src.unlink()
+            root = self.cfg.output_root
+            if (root / old).is_dir() and not (root / new).exists():
+                (root / old).rename(root / new)
+            if old == self.cfg.project:
+                self._activate(new)
+        return self.state()
+
+    def delete_project(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Move a project's file to the system trash; its output folder stays.
+
+        The last project is refused: config.yaml must name one. Deleting the active
+        project makes the first of the others active.
+        """
+        name = self._known_project(body.get("name"))
+        with self._apply_lock:
+            self._idle("delete a project")
+            names = self.projects()
+            if len(names) < 2:
+                raise ValueError("the last project cannot be deleted")
+            send2trash(project_path(self.cfg.base_dir, name))
+            if name == self.cfg.project:
+                self._activate(next(n for n in names if n != name))
+        return self.state()
 
     # ------------------------------------------------------------------ targets
 
@@ -418,8 +560,10 @@ class Session:
             raise ValueError(f"{layout.cells} cells is more than the page can preview")
         return layout
 
-    def describe(self, layout: Layout, films: frozenset[str] | None = None) -> dict[str, Any]:
-        """The grid for the page; the dpi limits count only the films in the mosaic."""
+    def describe(
+        self, layout: Layout, films: frozenset[str] | None = None, photos: bool | None = None
+    ) -> dict[str, Any]:
+        """The grid for the page; the dpi limits count only the sources in the mosaic."""
         L = layout
         return {
             "lines": [
@@ -438,16 +582,20 @@ class Session:
                 L.width_px / L.grid_w_px,
                 L.height_px / L.grid_h_px,
             ],
-            **self.sharpness(L, self.parse_films(None) if films is None else films),
+            **self.sharpness(
+                L,
+                self.parse_films(None) if films is None else films,
+                self.cfg.photos_enabled if photos is None else photos,
+            ),
         }
 
-    def sharpness(self, layout: Layout, films: frozenset[str]) -> dict[str, Any]:
-        """Up to which dpi the picture areas of the films in the mosaic stay sharp."""
+    def sharpness(self, layout: Layout, films: frozenset[str], photos: bool) -> dict[str, Any]:
+        """Up to which dpi the picture areas of the sources in the mosaic stay sharp."""
         size = (layout.tile_w_px, layout.tile_h_px)
         factors = {
             name: upscale_factor(crop, size)
             for slug, (name, crop) in self.pictures.items()
-            if slug in films or slug == PHOTOS_SLUG
+            if slug in films or (slug == PHOTOS_SLUG and photos)
         }
         return {
             "sharp_dpi": int(layout.dpi / max(factors.values())) if factors else None,
@@ -463,34 +611,54 @@ class Session:
             ],
         }
 
-    @property
-    def saved_target(self) -> str | None:
-        """The target ``config.yaml`` names, if it lies in the target folder."""
-        value = self.cfg["render"]["target"]
+    def _saved_target_of(self, cfg: Config) -> str | None:
+        value = cfg["render"]["target"]
         if not value:
             return None
-        path = self.cfg.resolve(value)
+        path = cfg.resolve(value)
         return path.name if path.parent == self.target_dir else None
+
+    @property
+    def saved_target(self) -> str | None:
+        """The target the active project names, if it lies in the target folder."""
+        return self._saved_target_of(self.cfg)
+
+    def _every_project(self) -> list[Config]:
+        """Every project's values that can be read; a broken file is skipped."""
+        out = []
+        for slug in self.projects():
+            with contextlib.suppress(SystemExit, OSError, YAMLError):
+                out.append(Config.load(self.config_path, slug))
+        return out
 
     def delete_target(self, body: dict[str, Any]) -> dict[str, Any]:
         """Move a target image to the system trash, from where Finder can restore it.
 
-        The one ``config.yaml`` names is refused: ``mosaic render`` would fail.
+        A target any project names is refused: ``mosaic render`` would fail there.
+        Its crop is dropped from every project that has one.
         """
         name = body.get("name")
         path = self.target_choices().get(name) if isinstance(name, str) else None
         if path is None:
             raise ValueError(f"unknown target image {name!r}")
-        if name == self.saved_target:
-            raise ValueError(f"{name} is the target in config.yaml; save another one first")
+        projects = self._every_project()
+        users = [p.project for p in projects if self._saved_target_of(p) == name]
+        if users:
+            raise ValueError(
+                f"{name} is the target of project {', '.join(map(str, users))}; "
+                "choose another one there first"
+            )
         with self.lock:
             send2trash(path)
             self._targets = {k: v for k, v in self._targets.items() if k[0][0] != name}
             self._target_thumbs = {k: v for k, v in self._target_thumbs.items() if k[0] != name}
             # A new upload may take the name; it must not inherit this image's crop.
-            if name in self.cfg.target_crops:
-                save_target_crops(self.config_path, {name: None})
-                self.cfg = Config.load(self.config_path)
+            for p in projects:
+                with contextlib.suppress(SystemExit):
+                    if name in p.target_crops:
+                        save_target_crops(p.project_path, {name: None})
+            self.cfg = Config.load(self.config_path, self.cfg.project)
+        self._seen = self.disk_stamp() or self._seen
         return {"targets": list(self.target_choices())}
 
     # -------------------------------------------------------------------- state
@@ -502,6 +670,9 @@ class Session:
         current = self.cfg.resolve(r["target"]).name if r["target"] else None
         return {
             "config": str(self.config_path),
+            "project": self.cfg.project,
+            "projects": self.projects(),
+            "project_file": self._config_value(self.cfg.project_path),
             "layout": self.describe(L),
             "wallpaper": {"width_mm": L.width_mm, "height_mm": L.height_mm, "dpi": L.dpi},
             "dpi_choices": DPI_CHOICES,
@@ -538,7 +709,7 @@ class Session:
         return [src for src in self.cfg.sources() if not src.is_photos]
 
     def films_state(self) -> list[dict[str, Any]]:
-        """Every film of the library, whether config.yaml puts it into the mosaic,
+        """Every film of the library, whether the project puts it into the mosaic,
         and how many of its tiles are loaded (0: not indexed yet)."""
         loaded = Counter(self.index.slugs)
         return [
@@ -547,7 +718,7 @@ class Session:
         ]
 
     def parse_films(self, body: dict[str, Any] | None) -> frozenset[str]:
-        """The films a request puts into the mosaic; without a choice, the config's.
+        """The films a request puts into the mosaic; without a choice, the project's.
 
         A request may name only some films: the others keep their saved state.
         """
@@ -561,18 +732,19 @@ class Session:
                 films[slug] = _bool(on, f"film {slug}")
         return frozenset(slug for slug, on in films.items() if on)
 
-    def mosaic(self, films: frozenset[str]) -> tuple[TileIndex, np.ndarray]:
-        """The loaded tiles of these films (and of the photos, when loaded), with
-        each tile's position in the full index, where the thumbnails are kept."""
-        if films not in self._subsets:
-            slugs = set(films) | ({PHOTOS_SLUG} & set(self.sources))
+    def mosaic(self, films: frozenset[str], photos: bool) -> tuple[TileIndex, np.ndarray]:
+        """The loaded tiles of these films (and of the photos, when switched on and
+        loaded), with each tile's position in the full index, where the thumbnails are."""
+        key = (films, photos and self.photos_loaded)
+        if key not in self._subsets:
+            slugs = set(films) | ({PHOTOS_SLUG} if key[1] else set())
             part, ids = self.index.subset(slugs)
             if not len(part):
                 raise ValueError("no tiles left for the mosaic: switch on at least one film")
             if len(self._subsets) >= 4:
                 self._subsets.pop(next(iter(self._subsets)))
-            self._subsets[films] = (part, ids)
-        return self._subsets[films]
+            self._subsets[key] = (part, ids)
+        return self._subsets[key]
 
     def film_use(self, a: Assignment) -> dict[str, dict[str, int]]:
         """Per source, the distinct tiles an assignment uses and the cells they fill."""
@@ -585,23 +757,27 @@ class Session:
     # ------------------------------------------------------------------- photos
 
     def photos_state(self) -> dict[str, Any]:
-        """The photo folder: whether it is on (saved) and in the library (loaded)."""
+        """The photo folder: whether the project puts it in (saved) and whether its
+        tiles are in the library (loaded), which makes the switch live."""
         return {
             "enabled": self.cfg.photos_enabled,
-            "loaded": PHOTOS_SLUG in self.sources,
+            "loaded": self.photos_loaded,
             "dir": self._config_value(self.cfg.photos_dir),
             "count": len(photo_folder.scan(self.cfg.photos_dir)),
         }
 
-    def parse_photos(self, body: dict[str, Any] | None) -> bool:
-        """The photo switch of a request; without one, the config's.
+    def parse_photos(self, body: dict[str, Any] | None, check: bool = True) -> bool:
+        """The photo switch of a request; without one, the project's.
 
-        Switching it on with an empty folder is refused: prepare would fail.
+        Switching it on with an empty folder is refused (prepare would fail) unless
+        ``check`` is off, as for a match, which then simply has no photos to use.
         """
         if body is None:
             return self.cfg.photos_enabled
+        if not isinstance(body, dict):
+            raise ValueError("photos must be an object with enabled")
         on = _bool(body.get("enabled"), "photos")
-        if on and not photo_folder.scan(self.cfg.photos_dir):
+        if on and check and not photo_folder.scan(self.cfg.photos_dir):
             raise ValueError(
                 f"there are no photos in {self._config_value(self.cfg.photos_dir)} yet: "
                 "copy them there first"
@@ -644,14 +820,15 @@ class Session:
         s = self.parse_render(body)
         layout = self.layout_for(self.parse_wallpaper(body.get("wallpaper")))
         films = self.parse_films(body.get("films"))
+        photos = self.parse_photos(body.get("photos"), check=False)
         crop = self.parse_crop(body.get("crop"))
         with self.lock:
             target = self.target(s["target"], layout, crop)
-            library, ids = self.mosaic(films)
+            library, ids = self.mosaic(films, photos)
             t0 = time.monotonic()
             key = (self._target_key(s["target"]), layout, target.crop, films,
-                   s["max_uses_per_tile"], s["min_distance_cells"], s["candidates"],
-                   s["seed"])  # fmt: skip
+                   photos and self.photos_loaded, s["max_uses_per_tile"],
+                   s["min_distance_cells"], s["candidates"], s["seed"])  # fmt: skip
             if self._last and self._last[0] == key:
                 a = self._last[1]
             else:
@@ -693,7 +870,7 @@ class Session:
             used = self.film_use(a)
             return {
                 "version": self.version,
-                "layout": self.describe(layout, films),
+                "layout": self.describe(layout, films, photos),
                 "target": self.target_frame(s["target"], target),
                 "summary": {
                     "library": len(library),
@@ -818,17 +995,23 @@ class Session:
     # -------------------------------------------------------------------- save
 
     def save(self, body: dict[str, Any]) -> dict[str, Any]:
-        if self.jobs.running:
-            raise Conflict("a job is running: save once it has finished or been cancelled")
+        self._idle("save")
+        return self._write_save(self._parse_save(body))
+
+    def _parse_save(self, body: Any) -> dict[str, Any]:
+        """Check every value of a save request before anything is written."""
+        if not isinstance(body, dict):
+            raise ValueError("expected the page's values")
+        self._check_project(body)
         r = self.parse_render(body.get("render") or {})
         f = self.parse_filters(body.get("filters") or {})
         wp = self.parse_wallpaper(body.get("wallpaper"))
         photos = self.parse_photos(body.get("photos"))
         films = self.parse_films(body.get("films"))
         crops = None if body.get("crops") is None else self.parse_crops(body["crops"])
-        if body.get("films") is not None:
+        if body.get("films") is not None or body.get("photos") is not None:
             with self.lock:
-                self.mosaic(films)  # refuses a mosaic without tiles
+                self.mosaic(films, photos)  # refuses a mosaic without tiles
         layout = self.layout_for(wp)
         target = self.target_choices().get(r["target"])
         if target is None:
@@ -836,29 +1019,47 @@ class Session:
         updates = {RENDER_KEYS[k]: v for k, v in r.items() if k != "target"}
         updates[RENDER_KEYS["target"]] = self._config_value(target)
         updates.update({FILTER_KEYS[k]: v for k, v in f.items()})
-        # The page's own save is no change from outside: switching the photos on
-        # changes the sources, but the library follows at the next index.
-        outside = self.disk_stamp() != self._seen
         if body.get("wallpaper") is not None:
             updates.update({f"wallpaper.{k}": v for k, v in wp.items()})
         if body.get("photos") is not None:
             updates["photos.enabled"] = photos
+        return {
+            "updates": updates,
+            "films": films if body.get("films") is not None else None,
+            "crops": crops,
+            "filters": f,
+            "layout": layout,
+        }
+
+    def _check_project(self, body: dict[str, Any]) -> None:
+        """Refuse a page's values meant for another project than the active one."""
+        page = body.get("project")
+        if page is not None and page != self.cfg.project:
+            raise Conflict(
+                f"these values are for project {page}, but {self.cfg.project} is active now: "
+                "load it, or switch back"
+            )
+
+    def _write_save(self, parsed: dict[str, Any]) -> dict[str, Any]:
+        """The project's values into its file, the library's (filters) into config.yaml."""
+        # The page's own save is no change from outside: switching the photos on
+        # changes the sources, but the library follows at the next index.
+        outside = self.disk_stamp() != self._seen
         with self.lock:
-            changed = save_values(self.config_path, updates)
-            if body.get("films") is not None:
-                changed += save_sources_enabled(
-                    self.config_path,
-                    {src.slug: src.slug in films for src in self.film_sources()},
+            changed = save_settings(self.cfg, parsed["updates"])
+            if parsed["films"] is not None:
+                changed += save_films_off(
+                    self.cfg.project_path, self.film_sources(), set(parsed["films"])
                 )
-            if crops is not None:
-                changed += save_target_crops(self.config_path, crops)
-            self.cfg = Config.load(self.config_path)
+            if parsed["crops"] is not None:
+                changed += save_target_crops(self.cfg.project_path, parsed["crops"])
+            self.cfg = Config.load(self.config_path, self.cfg.project)
         if not outside:
             self._seen = self.disk_stamp() or self._seen
         return {
             "changed": changed,
-            "needs_prepare": bool(self.broken) or self.filters(f)["needs_prepare"],
-            "needs_prepare_size": self.describe(layout)["needs_prepare"],
+            "needs_prepare": bool(self.broken) or self.filters(parsed["filters"])["needs_prepare"],
+            "needs_prepare_size": self.describe(parsed["layout"])["needs_prepare"],
         }
 
     # -------------------------------------------------------------------- jobs
@@ -907,6 +1108,7 @@ class Session:
         with self._apply_lock:
             if self.jobs.running:
                 raise Conflict("a job is already running")
+            self._check_project(body)
             steps, reasons = self.plan(body)
             if "prepare" in steps and body.get("confirm") is not True:
                 return {"confirm": steps, "reasons": reasons}
@@ -946,6 +1148,8 @@ class Session:
         return {
             "job": self.jobs.status(),
             "generation": self.generation,
+            "project": self.cfg.project,
+            "project_generation": self.project_generation,
             "busy": self.library_busy(),
             "output_dir": str(self.cfg.output_dir),
         }
@@ -1031,6 +1235,10 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/apply": s.apply,
                 "/api/job/cancel": lambda _: {**s.job_status(), "job": s.jobs.cancel()},
                 "/api/targets/delete": s.delete_target,
+                "/api/projects/switch": s.switch_project,
+                "/api/projects/new": s.new_project,
+                "/api/projects/rename": s.rename_project,
+                "/api/projects/delete": s.delete_project,
             }
             path = urlsplit(self.path).path
             route = routes.get(path)

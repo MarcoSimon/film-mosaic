@@ -294,7 +294,7 @@ def _photo_frames(
     if not photos:
         raise SystemExit(
             f"[{source.slug}] no photos in {source.path}: copy photos there "
-            "or switch the photo folder off (photos.enabled)"
+            "or switch the photos off in every project (photos.enabled)"
         )
     frames = [
         {

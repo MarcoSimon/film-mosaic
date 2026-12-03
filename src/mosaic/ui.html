@@ -176,6 +176,16 @@
   .zoom .stage.full { place-items: start; }
   .zoom .stage.full img { max-width: none; max-height: none; cursor: zoom-out; }
   code { font-size: 12px; background: var(--bg); padding: 1px 5px; border-radius: 4px; }
+  .projects { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 10px 0 4px; }
+  .projects select { flex: 1 1 100%; width: auto; min-width: 0; padding: 5px 8px; font-weight: 600; }
+  #cfgpath { overflow-wrap: anywhere; }
+  .projects button, .pbox button { padding: 3px 9px; font-size: 12px; }
+  .pbox { margin: 6px 0 4px; font-size: 12px; }
+  .pbox .row { margin-top: 6px; flex-wrap: wrap; }
+  .pbox input[type=text] { flex: 1; min-width: 0; padding: 3px 6px; border: 1px solid var(--line);
+       border-radius: 6px; background: var(--bg); color: var(--ink); font: inherit; }
+  .shared { font-size: 11px; font-weight: 500; text-transform: none; letter-spacing: 0; color: var(--warn);
+            margin-left: 6px; }
 </style>
 </head>
 <body>
@@ -191,6 +201,11 @@
 <div class="app">
 <aside>
   <h1>Mosaic settings</h1>
+  <div class="projects"><select id="project" aria-label="Project"></select>
+    <button type="button" id="pnew" title="A new project with the values on this page (Save as)">New …</button>
+    <button type="button" id="prename" title="Rename this project">Rename …</button>
+    <button type="button" id="pdelete" title="Move this project's file to the Trash">Delete</button></div>
+  <div class="pbox" id="pbox" hidden></div>
   <div class="small muted" id="cfgpath"></div>
 
   <h2>Wallpaper</h2>
@@ -262,9 +277,10 @@
     <div class="hint">Fixes the random order the cells are filled in: same seed, same mosaic.</div>
   </div>
 
-  <h2>Prepare filters</h2>
+  <h2>Prepare filters <span class="shared">shared by all projects</span></h2>
   <div class="hint small muted" style="margin:-4px 0 10px">Counts come from <code>tiles.csv</code>;
-    <b>Save and apply</b> re-runs <code>prepare</code> + <code>index</code> with them.</div>
+    <b>Save and apply</b> re-runs <code>prepare</code> + <code>index</code> with them.
+    They belong to the film library in <code>config.yaml</code>: a change cuts the tiles of every project.</div>
   <div class="ctl">
     <label>Min mean luma</label>
     <div class="row"><input type="range" id="min_mean_luma_r" min="0" max="80" step="1">
@@ -306,7 +322,7 @@
 
 <div class="savebar">
   <div class="buttons">
-    <button id="save" type="button" title="Write the values into config.yaml, nothing else">Save to config.yaml</button>
+    <button id="save" type="button" title="Write the values into the project file (the filters into config.yaml), nothing else">Save</button>
     <button class="primary" id="apply" type="button"
       title="Save, then run what the values need: prepare + index if the tiles change, then render">Save and apply</button>
   </div>
@@ -436,7 +452,7 @@ const updateMatch = runner(async () => {
   $("busy").classList.add("on");
   try {
     result = await api("/api/match", {...renderValues(), wallpaper: wallpaperValues(), films: filmsValues(),
-                                      crop: target ? crops[target] ?? null : null});
+                                      photos: photosValues(), crop: target ? crops[target] ?? null : null});
     targetInfo[result.target.name] = result.target;
     showLayout(result.layout); showMatch(); refreshFilmPanel(); drawFrame(); showFit();
   }
@@ -757,9 +773,10 @@ function pair(id, onchange) {
 }
 function set(id, v) { $(id).value = v; if ($(id + "_r")) $(id + "_r").value = v; }
 
-async function init() {
-  state = await api("/api/state");
-  $("cfgpath").textContent = state.config;
+// The project's values as the server holds them, into the controls.
+function showValues() {
+  showProjects();
+  $("dpi").innerHTML = "";  // the project's saved resolution, not the last one chosen
   set("width_mm", state.wallpaper.width_mm);
   set("height_mm", state.wallpaper.height_mm);
   $("dpi_custom").min = state.dpi_range[0]; $("dpi_custom").max = state.dpi_range[1];
@@ -780,6 +797,12 @@ async function init() {
   $("photos_enabled").checked = state.photos.enabled;
   showPhotos();
   showFilms();
+}
+
+async function init() {
+  state = await api("/api/state");
+  showValues();
+  setupProjects();
 
   for (const k of RENDER) if (k !== "seed") pair(k, updateMatch);
   $("seed").addEventListener("input", updateMatch);
@@ -821,13 +844,15 @@ async function init() {
   $("reseed").addEventListener("click", () => { set("seed", Math.floor(Math.random() * 1e6)); updateMatch(); });
   for (const k of FILTERS) pair(k, updateFilters);
   $("dedupe_enabled").addEventListener("change", updateFilters);
-  $("photos_enabled").addEventListener("change", showPhotos);
+  $("photos_enabled").addEventListener("change", () => {
+    showPhotos(); refreshFilmPanel(); refreshFilterTable(); updateMatch(); });
   for (const b of $("tabs").querySelectorAll("button"))
     b.addEventListener("click", () => selectTab(b.dataset.img));
   $("save").addEventListener("click", save);
   $("apply").addEventListener("click", () => apply(false));
   $("jobcancel").addEventListener("click", cancelJob);
   generation = state.generation;
+  projectGeneration = state.project_generation;
   showJobStatus(state);
   if (job && job.state === "running") poll();
   setInterval(checkLibrary, 5000);
@@ -877,7 +902,7 @@ function showTargets() {
   grid.innerHTML = names.map((n) => `<div class="item"><button type="button" data-name="${esc(n)}"
       title="${esc(n)}" class="pick ${n === target ? "on" : ""}"><img loading="lazy" alt="" src="${thumb(n)}">
       <span>${esc(n)}</span></button>${n === state.saved_target
-        ? '<span class="saved" title="The target in config.yaml cannot be deleted">saved</span>'
+        ? '<span class="saved" title="The target this project saved cannot be deleted">saved</span>'
         : `<button type="button" class="trash" data-trash="${esc(n)}" title="Move to the Trash"
             aria-label="Move ${esc(n)} to the Trash">×</button>`}</div>`).join("") +
     fileTile("Drop an image anywhere<br>or click to choose");
@@ -977,10 +1002,12 @@ let filmOn = {};
 function filmsValues() { return {...filmOn}; }
 // Sorted by name, so the same crops always compare equal in ``unsaved``.
 function cropsValues() { return Object.fromEntries(Object.entries(crops).sort(([a], [b]) => a < b ? -1 : 1)); }
-function pageValues() {
-  return JSON.stringify({render: renderValues(), filters: filterValues(), wallpaper: wallpaperValues(),
-                         photos: photosValues(), films: filmsValues(), crops: cropsValues()});
+// ``project`` lets the server refuse values meant for another project than its own.
+function saveBody() {
+  return {project: state.project, render: renderValues(), filters: filterValues(), wallpaper: wallpaperValues(),
+          photos: photosValues(), films: filmsValues(), crops: cropsValues()};
 }
+function pageValues() { return JSON.stringify(saveBody()); }
 
 // Every film of the library, switched on or off. A switched-off film keeps its
 // tiles and index, so matching runs on the rest at once; Save writes the choice
@@ -1009,8 +1036,9 @@ function showFilmSummary() {
 }
 
 // The last film in the mosaic cannot be switched off unless the photos are loaded.
+function photosInMosaic() { return state.photos.loaded && $("photos_enabled").checked; }
 function lastFilm(slug) {
-  return filmOn[slug] && !state.photos.loaded && state.films.filter((f) => filmOn[f.slug]).length === 1;
+  return filmOn[slug] && !photosInMosaic() && state.films.filter((f) => filmOn[f.slug]).length === 1;
 }
 
 function filmMatches(f) {
@@ -1062,7 +1090,7 @@ function setShownFilms(on) {
   if (!shownFilms.length) return;
   for (const f of shownFilms) filmOn[f.slug] = on;
   $("fnote").textContent = "";
-  if (!on && !state.photos.loaded && !state.films.some((f) => filmOn[f.slug] && f.tiles)) {
+  if (!on && !photosInMosaic() && !state.films.some((f) => filmOn[f.slug] && f.tiles)) {
     const keep = shownFilms.find((f) => f.tiles) ?? shownFilms[0];
     filmOn[keep.slug] = true;
     $("fnote").textContent = `${keep.name} stays on: the mosaic needs tiles.`;
@@ -1088,10 +1116,14 @@ function showPhotos() {
   let text = p.count
     ? `${p.count} photos in ${where}, subfolders included.`
     : `No photos in ${where} yet: copy them there (subfolders are fine), then switch this on.`;
-  if (on !== p.loaded)
-    text += ` <b>Save and apply</b> ${on ? "adds them to" : "takes them out of"} the library; the preview follows.`;
+  if (on && !p.loaded)
+    text += " <b>Save and apply</b> cuts them into tiles for the library; the preview follows.";
+  else if (p.loaded)
+    text += " Their tiles are in the library: the switch works at once, for this project only.";
   $("photoshint").innerHTML = text;
-  $("photos_enabled").disabled = !p.count && !on;
+  // The last source in the mosaic stays: the photos go off only with a film on.
+  $("photos_enabled").disabled = (!p.count && !on) ||
+    (on && p.loaded && !state.films.some((f) => filmOn[f.slug] && f.tiles));
 }
 function markSaved() { savedValues = pageValues(); }
 function saveFilms() {
@@ -1102,9 +1134,7 @@ function unsaved() { return savedValues !== null && pageValues() !== savedValues
 async function save() {
   $("save").disabled = true;
   try {
-    const res = await api("/api/save", {render: renderValues(), filters: filterValues(),
-                                        wallpaper: wallpaperValues(), photos: photosValues(),
-                                        films: filmsValues(), crops: cropsValues()});
+    const res = await api("/api/save", saveBody());
     state.saved_target = target;
     state.photos.enabled = $("photos_enabled").checked;
     state.wallpaper.dpi = dpiValue();
@@ -1128,9 +1158,7 @@ async function apply(confirm) {
   $("confirm").hidden = true;
   $("apply").disabled = $("save").disabled = true;
   try {
-    const res = await api("/api/apply", {render: renderValues(), filters: filterValues(),
-                                         wallpaper: wallpaperValues(), photos: photosValues(),
-                                         films: filmsValues(), crops: cropsValues(), confirm});
+    const res = await api("/api/apply", {...saveBody(), confirm});
     if (res.confirm) { askConfirm(res); return; }
     state.saved_target = target;
     state.photos.enabled = $("photos_enabled").checked;
@@ -1195,6 +1223,10 @@ function showJobStatus(st) {
   $("libnote").textContent = busy ? `Preview paused: ${busy}.` : "";
   const reloaded = st.generation !== generation;
   generation = st.generation;
+  if (st.project_generation !== projectGeneration || st.project !== state.project) {
+    projectGeneration = st.project_generation;
+    projectChangedOutside(st.project);
+  }
   if (reloaded) refreshLibrary();
   else if (wasBusy && !busy) { updateMatch(); updateFilters(); }
   showJob(st.output_dir);
@@ -1204,7 +1236,8 @@ function showJobStatus(st) {
 async function refreshLibrary() {
   const fresh = await api("/api/state");
   Object.assign(state, {library: fresh.library, tile_px: fresh.tile_px, photos: fresh.photos,
-                        films: fresh.films});
+                        films: fresh.films, projects: fresh.projects});
+  showProjects();
   showPhotos(); showFilms(); keepFilmsSaved(); updateMatch(); updateFilters();
 }
 
@@ -1253,6 +1286,129 @@ function showJob(outputDir) {
     $("jobstep").innerHTML = `<span class="error">${esc(job.error)}</span>` +
       (job.log.length ? `<details><summary>Output</summary><pre>${esc(job.log.join("\n"))}</pre></details>` : "");
   }
+}
+
+// ---------------------------------------------------------------- projects
+
+// One mosaic of the shared film library at a time. Switching loads the other
+// project's values and matches again; the library stays loaded on the server.
+let projectGeneration = 0;
+
+function showProjects() {
+  const sel = $("project");
+  sel.innerHTML = state.projects.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
+  sel.value = state.project;
+  $("pdelete").disabled = state.projects.length < 2;
+  $("cfgpath").innerHTML = `<code>${esc(state.project_file)}</code> · library in <code>${esc(state.config)}</code>`;
+}
+
+function projectBox(html) {
+  const box = $("pbox");
+  box.innerHTML = html;
+  box.hidden = !html;
+  return box;
+}
+
+function projectError(e) {
+  projectBox(`<span class="error">${esc(e.message)}</span>`);
+  $("project").value = state.project;
+}
+
+// After a switch, New or Delete: the page shows the project's values as saved.
+function loadProject(st) {
+  state = st;
+  filmOn = {};
+  crops = {};
+  result = null;
+  target = null;
+  $("savemsg").textContent = "";
+  $("confirm").hidden = true;
+  showValues();
+  markSaved();
+  if (target) updateMatch();
+  updateFilters();
+}
+
+async function switchProject(name, how) {
+  projectBox("");
+  if (how === "save") {
+    await save();
+    if (unsaved()) { $("project").value = state.project; return; }  // the save failed
+  }
+  try { loadProject(await api("/api/projects/switch", {name})); }
+  catch (e) { projectError(e); }
+}
+
+function askSwitch(name) {
+  const box = projectBox(`Unsaved changes in <b>${esc(state.project)}</b>.
+    <div class="row"><button type="button" class="primary" data-save>Save, then switch</button>
+    <button type="button" data-discard>Discard them</button><button type="button" data-no>Cancel</button></div>`);
+  box.querySelector("[data-save]").addEventListener("click", () => switchProject(name, "save"));
+  box.querySelector("[data-discard]").addEventListener("click", () => switchProject(name, "discard"));
+  box.querySelector("[data-no]").addEventListener("click", () => projectBox(""));
+}
+
+function askName(label, button, value, go) {
+  const box = projectBox(`<label for="pname">${label}</label><div class="row">
+    <input type="text" id="pname" maxlength="60" value="${esc(value)}">
+    <button type="button" class="primary" data-go>${button}</button><button type="button" data-no>Cancel</button></div>`);
+  const input = $("pname"), run = () => go(input.value.trim());
+  box.querySelector("[data-go]").addEventListener("click", run);
+  box.querySelector("[data-no]").addEventListener("click", () => projectBox(""));
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") run(); if (e.key === "Escape") projectBox(""); });
+  input.focus(); input.select();
+}
+
+function setupProjects() {
+  $("project").addEventListener("change", () => {
+    const name = $("project").value;
+    if (name === state.project) return;
+    $("project").value = state.project;  // until the switch has happened
+    if (unsaved()) askSwitch(name); else switchProject(name, "none");
+  });
+  $("pnew").addEventListener("click", () => askName(
+    "Name of the new project (starts with the values on this page, unsaved ones too):", "Create", "",
+    async (name) => {
+      try { loadProject(await api("/api/projects/new", {name, values: saveBody()})); projectBox(""); }
+      catch (e) { projectError(e); }
+    }));
+  $("prename").addEventListener("click", () => askName(
+    `New name for <b>${esc(state.project)}</b> (its output folder is renamed too):`, "Rename", state.project,
+    async (name) => {
+      try {
+        const st = await api("/api/projects/rename", {name: state.project, new_name: name});
+        Object.assign(state, {project: st.project, projects: st.projects, project_file: st.project_file});
+        showProjects(); projectBox("");
+      } catch (e) { projectError(e); }
+    }));
+  $("pdelete").addEventListener("click", () => {
+    const box = projectBox(`Delete <b>${esc(state.project)}</b>? Its file goes to the Trash (Finder can put it back);
+      its output folder stays.${unsaved() ? " Its unsaved changes are lost." : ""}
+      <div class="row"><button type="button" class="primary" data-go>Delete</button><button type="button" data-no>Cancel</button></div>`);
+    box.querySelector("[data-go]").addEventListener("click", async () => {
+      try { loadProject(await api("/api/projects/delete", {name: state.project})); projectBox(""); }
+      catch (e) { projectError(e); }
+    });
+    box.querySelector("[data-no]").addEventListener("click", () => projectBox(""));
+  });
+}
+
+// The project file was edited, or config.yaml names another project, from outside
+// the page. Without unsaved changes the page takes them; with some it says so,
+// because Save would write over them.
+async function projectChangedOutside(name) {
+  if (unsaved()) {
+    const box = projectBox(`<span class="note">${name === state.project
+      ? `<code>${esc(state.project_file)}</code> was changed outside this page: Save writes this page's values over it.`
+      : `config.yaml now names the project <b>${esc(name)}</b>: this page's values can no longer be saved.`}</span>
+      <div class="row"><button type="button" data-take>Load ${esc(name)}, discard my changes</button></div>`);
+    box.querySelector("[data-take]").addEventListener("click", async () => {
+      try { loadProject(await api("/api/state")); projectBox(""); } catch (e) { projectError(e); }
+    });
+    return;
+  }
+  try { loadProject(await api("/api/state")); projectBox(""); }
+  catch (e) { projectError(e); }
 }
 
 init().catch((e) => { $("err").textContent = e.message; });

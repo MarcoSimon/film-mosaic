@@ -1,16 +1,18 @@
 # Copy to config.yaml (git-ignored) and adjust. Relative paths are resolved
 # against this file's directory. Everything not set here falls back to the
 # defaults in src/mosaic/config.py.
+#
+# This file is the film library, shared by every mosaic: what makes frames,
+# tiles and the index. Each mosaic is a project in projects/<name>.yaml (see
+# project.example.yaml) with its wallpaper, target and render settings.
+
+project: default        # the active project: projects/default.yaml
 
 paths:
   work_dir: work        # frames/, tiles/, index/, render scratch
-  output_dir: output    # mosaic.tif, strips/, preview, proof, placement, coverage
-  photos_dir: photos    # your own photos, subfolders included (see photos.enabled)
-
-wallpaper:
-  width_mm: 4000
-  height_mm: 2500
-  dpi: 150              # 100 also works for a wall seen from a distance
+  output_dir: output    # one folder per project: mosaic.tif, strips/, preview, proof, coverage
+  photos_dir: photos    # your own photos, subfolders included (see photos.enabled in a project)
+  target_dir: targets   # the target images, shared by every project
 
 tile:
   width_mm: 60          # nominal; sensible range 50-80
@@ -27,12 +29,7 @@ sources:
     # deinterlace: true         # TV recordings
     # skip_end_s: 420           # cut the end credits
     # crop: auto                # auto | none | [x, y, w, h] in frame pixels
-    # enabled: false            # leave it out of the mosaic; its tiles stay prepared
-
-photos:
-  # Use the photos in paths.photos_dir as one more source, named "Photos".
-  # Copy them there: links are not followed. See "Your own photos" in README.md.
-  enabled: false
+    # (to leave a film out of one mosaic, list it under films_off in that project)
 
 extract:
   scene_threshold: 0.3      # 0-1, lower = more cuts detected
@@ -72,37 +69,3 @@ prepare:
 
 index:
   grid: 3                   # g x g Lab colour raster per tile
-
-render:
-  target: targets/target.jpg
-  # The part of each target that becomes the mosaic, by file name in the target folder
-  # (the settings page writes this). center: fractions of the image; zoom: 1 = as large
-  # as the wall's format fits, 2 = half as wide. A target without an entry is centred.
-  # target_crops:
-  #   beach.jpg: {center: [0.5, 0.35], zoom: 1.6}
-  max_uses_per_tile: 8      # a number | null = unlimited; lower = more variety, higher = closer colours
-                            # (a number too low to fill the grid is raised automatically)
-  min_distance_cells: 4     # same tile at least this many cells apart (Chebyshev)
-  candidates: 64            # nearest tiles tried per cell before widening the search
-  tint: 0.15                # 0-0.3: shift tile colour towards the target cell
-  seed: 42
-  tile_cache: 3000
-  tiff:
-    compression: lzw
-    predictor: horizontal
-  strips:
-    width_mm: 500
-    overlap_mm: 0           # added on the right of every strip but the last
-    bleed_mm: 0             # added on every side, filled by mirroring at the outer edges
-  preview:
-    max_width_px: 4000
-    quality: 88
-  proof:                    # full-resolution test print
-    width_mm: 420           # A3 landscape
-    height_mm: 297
-    center: [0.5, 0.5]      # where on the wallpaper, as fractions of width/height
-
-coverage:
-  bad_delta_e: 20           # cells worse than this count as poorly covered
-  alpha: 0.75
-  top_gaps: 12

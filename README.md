@@ -23,20 +23,25 @@ The defaults (4000 x 2500 mm, 150 dpi, 60 mm tiles at 16:9) give a
 brew install ffmpeg vips    # ffmpeg/ffprobe and libvips (for pyvips)
 uv sync                     # Python environment in .venv
 cp config.example.yaml config.yaml
+mkdir -p projects && cp project.example.yaml projects/default.yaml
 ```
 
-`config.yaml` is git-ignored: it holds local paths to films and target images.
+`config.yaml` is the film library, `projects/default.yaml` the first mosaic
+built from it (see [Several mosaics: projects](#several-mosaics-projects)). Both
+are git-ignored: they hold local paths to films and target images.
 Use only footage, photos and target images you have the rights to: the program
 works with whatever files you give it, and what you may do with the result (print
 it for your own wall, publish it, sell it) depends on those rights, not on this
 tool. That includes the people in your photos: a print for your own wall is one
 thing, publishing a mosaic in which they can be recognised needs their consent.
-Every setting is commented in [`config.example.yaml`](config.example.yaml); the
-defaults live in [`src/mosaic/config.py`](src/mosaic/config.py).
+Every setting is commented in [`config.example.yaml`](config.example.yaml) and
+[`project.example.yaml`](project.example.yaml); the defaults live in
+[`src/mosaic/config.py`](src/mosaic/config.py).
 
 ## Usage
 
-All commands take `-c/--config` (default `config.yaml`).
+All commands take `-c/--config` (default `config.yaml`) and `-p/--project` (default:
+the project `config.yaml` names).
 
 ```sh
 uv run mosaic info                      # derived grid, tile size, usable tiles so far
@@ -46,9 +51,50 @@ uv run mosaic index                     # 3: colour index, only films that chang
 uv run mosaic coverage                  #    which target colours the library lacks
 uv run mosaic scout FILM...             #    which of them a film would add, before extract
 uv run mosaic profile [FILM...]          #    which colour ranges each film supplies, no target
-uv run mosaic render                    # 4: everything in output/
+uv run mosaic render                    # 4: everything in output/<project>/
 uv run mosaic ui                        #    tune the settings with a live preview
+uv run mosaic projects                  #    the projects, the active one marked
 ```
+
+### Several mosaics: projects
+
+The film library is the expensive part (minutes and about 200 MB per film); a
+mosaic built from it is cheap to try. So the settings are split in two:
+
+- **`config.yaml` is the library**, shared by every mosaic: `paths`, `sources`,
+  `extract`, `prepare`, `index` and `tile`. A change there affects every project.
+- **A project, `projects/<name>.yaml`, is one mosaic**: the `wallpaper` (size and
+  dpi), the target and its crops, the `render` and `coverage` settings, the films
+  it leaves out (`films_off`) and whether the photos are in it. Its results go to
+  `output/<name>/`, so two projects never overwrite each other.
+
+`config.yaml` names the active project (`project: default`); every step uses it,
+and `-p NAME` runs a step for another one (`uv run mosaic -p hall render`).
+`extract`, `prepare` and `index` work on the library, except that `prepare` cuts
+the tiles for the chosen project's wallpaper.
+
+In the settings page, the switcher at the top changes the project: the page loads
+its values and matches again at once, without loading the library again. Switching
+with unsaved changes asks whether to save or discard them. **New …** works like
+"Save as": the new project starts with the values on the page, unsaved ones too,
+and the old one stays as last saved. **Rename …** renames its output folder too;
+**Delete** moves the project file to the Trash and keeps its output folder. The
+last project cannot be deleted, and none of this works while a job runs. **Save**
+writes a project's values into its file and the filters, marked *shared by all
+projects*, into `config.yaml`.
+
+Tiles are cut for one pixel size. A project with another wallpaper size or dpi
+previews at once, but its full render needs `prepare` and `index` first (**Save and
+apply** runs them, and `mosaic render` refuses tiles of the wrong size); switching
+back to the other project then needs them again. All projects pick their target
+from the one target folder (`paths.target_dir`, `targets/` by default); a target
+that any project uses cannot be deleted.
+
+A `config.yaml` from before projects is migrated the first time it is loaded: its
+mosaic settings move, comments and all, into `projects/default.yaml`, a film with
+`enabled: false` goes onto that project's `films_off`, and the old file is kept as
+`config.yaml.pre-projects`. Renders already in `output/` stay where they are; from
+then on they go to `output/default/`.
 
 ### Tuning the settings
 
@@ -66,7 +112,7 @@ outside it darkened. Drag the frame to move it; drag a corner, scroll or pinch o
 it, or use the **Zoom** slider to make it smaller (the format stays locked). Once
 the frame has focus, the arrow keys move it (Shift for larger steps) and `+`/`-`
 zoom; **Reset** centres it at full size again. The preview follows live. Each
-target keeps its own frame, saved in `config.yaml` under `render.target_crops` by
+target keeps its own frame, saved in the project under `render.target_crops` by
 file name, and `mosaic render` and `mosaic coverage` cut the target there too. The
 zoom stops where the frame would have fewer target pixels than matching samples
 (`index.grid` per cell), so the cells never get upscaled, blurry colours. The frame
@@ -95,12 +141,13 @@ you stop it.
 
 Clicking the preview enlarges it in the page: a click zooms to full size, ← and →
 switch between preview and heatmaps, Esc closes. **Change …** below the active target image opens a gallery
-of every image in the folder of `render.target` (`targets/` by default) to pick
+of every image in the target folder (`paths.target_dir`, `targets/` by default) to pick
 another. A new one is added by dropping it anywhere on the page or choosing it in
 the file dialog (JPEG, PNG, TIFF or WebP). The × on an image in the gallery
 moves it to the system Trash after a few seconds, during which Undo keeps it;
 Finder's "Put Back" restores it later, centred, because deleting it also drops its
-frame from `config.yaml`. The target saved in `config.yaml` has no ×. It is
+frame from every project. The target the project saved has no ×, and the server
+refuses one another project uses. It is
 copied into that folder and never overwrites another image there. After each change it shows, within about a second, a downscaled preview
 of the whole wallpaper, both coverage heatmaps, the missing colour ranges and the
 summary numbers (tiles used, max uses, mean/median/95 % ΔE, best possible ΔE).
@@ -113,11 +160,11 @@ first, and the photos; with many films the unchanged rest folds away behind
 too, marked "off". The filter controls do not change the library: the preview keeps using the current index until
 `prepare` and `index` have run again.
 
-**Save to config.yaml** writes the chosen values into the config, keeping its
-comments, and runs nothing. **Save and apply** saves and then runs the steps
+**Save** writes the chosen values into the project file, and the filters into
+`config.yaml`, keeping their comments, and runs nothing. **Save and apply** saves and then runs the steps
 the saved values need, one after the other, with progress in the page:
 `prepare` + `index` when the tile size or the set of usable tiles changes, then
-the full `render` into `output/`. Because `prepare` replaces every tile, the
+the full `render` into `output/<project>/`. Because `prepare` replaces every tile, the
 page asks first and names the reason; while `prepare` and `index` run, the
 preview pauses, and it picks up the new library by itself afterwards. A
 cancelled or failed `prepare` leaves the preview paused until the next Save and
@@ -165,7 +212,7 @@ samples. A cell counts as improved when it is poorly covered (ΔE above
 `coverage.bad_delta_e`) and gets at least 5 ΔE better. The films are ranked by
 that gain, over the ranges named with `--range` (a word of the range's name;
 repeatable) or over all of them. `--sheet` saves the samples that help the most
-to `output/scout/<film>.jpg`, to see *what* in the film it is; `--deinterlace` is
+to `output/<project>/scout/<film>.jpg`, to see *what* in the film it is; `--deinterlace` is
 for TV recordings. The film does not need to be in `config.yaml`, and nothing is
 written to `work/`.
 
@@ -205,7 +252,7 @@ profiled from the samples `scout` would take (same options: `--samples`,
 `--skip-start`, `--skip-end`, `--deinterlace`) and marked `(*)` as an estimate.
 `--range` (a word of the range's name; repeatable) ranks the films by their
 share of tiles in those ranges and shows the tile count. `--image` saves a bar per
-film in the colours of its ranges to `output/profile/<film>.png`.
+film in the colours of its ranges to `output/<project>/profile/<film>.png`.
 
 What it does not say:
 
@@ -229,7 +276,9 @@ uv run mosaic render
 
 A settings page that is open meanwhile needs no restart: it checks every few
 seconds, and when it comes back into view, whether `config.yaml` lists other
-sources or `index` wrote an index file, and then loads the library again. The new
+sources or `index` wrote an index file, and then loads the library again. A
+project file edited by hand, or another project named in `config.yaml`, only
+loads that project's values (with unsaved changes on the page, it asks first). The new
 film shows up once `index` has run for it. Do not run `prepare` on the command
 line for films the page shows: it replaces their tiles, and the preview misses
 them until `index` has run too.
@@ -240,22 +289,24 @@ detection gets it wrong.
 
 ### Leaving a film out
 
-One library can serve several wallpapers: a children's room without the horror
+One library can serve several wallpapers, each its own
+[project](#several-mosaics-projects): a children's room without the horror
 films, a mosaic of nothing but home videos. In the settings page, *Sources →
 Films* sums up how many films are in the mosaic; **Choose …** opens a panel
 above the preview with every film, a search field and All/None buttons that act
 on the films the search shows. Each film says how many of its tiles the current
 mosaic uses and in how many cells, which points out the films that add little.
-The preview leaves a switched-off film out at once; **Save** writes
-`enabled: false` to its entry in `config.yaml`, so `mosaic render` and
-`mosaic coverage` leave it out too:
+The preview leaves a switched-off film out at once; **Save** lists it under
+`films_off` in the project file, so `mosaic render` and `mosaic coverage` leave
+it out of that project's mosaic too:
 
 ```yaml
-sources:
-  - name: Night of the Living Dead
-    path: ~/Videos/notld.mp4
-    enabled: false
+films_off:
+  - Night of the Living Dead
 ```
+
+The list holds the films switched **off**, so a film added to the library later
+is in every project until one leaves it out.
 
 A switched-off film stays in the library. `extract`, `prepare` and `index` keep
 working on it, so its tiles always fit the current wallpaper and switching it on
@@ -279,7 +330,7 @@ phones save in) are read; other files are skipped.
    shows the photos once `index` is done. On the command line:
 
    ```sh
-   # photos.enabled: true in config.yaml, then
+   # photos.enabled: true in the project file, then
    uv run mosaic prepare --film photos
    uv run mosaic index
    ```
@@ -288,9 +339,9 @@ phones save in) are read; other files are skipped.
    run both commands again). The page notices the change and cuts the photos
    anew.
 
-Switching the photos off takes them out of the library at the next **Save and
-apply**; their tiles stay in `work/tiles/photos/`, so switching them on again is
-quick as long as nothing changed.
+Once cut, the photos stay in the library (`work/tiles/photos/`), and the switch
+works live like a film's, per project: one project can use them and another not,
+and switching them off needs no step at all.
 
 Each photo is turned upright as its EXIF orientation says and cropped centrally
 to the tile aspect: a portrait photo loses its top and bottom (a 3:4 portrait
@@ -302,7 +353,7 @@ the limit of the median photo.
 
 **Security and privacy.** Your photos are private in a way film stills are not.
 
-- **One fixed folder.** The folder is set in `config.yaml` only; the settings
+- **One fixed folder.** The folder is set in `config.yaml` only, for every project; the settings
   page can switch it on and off but never choose a path. **Links are not
   followed**, neither linked folders nor linked files: a link to your photo
   library or home folder brings in nothing. Only what you copied in is read.
@@ -310,7 +361,7 @@ the limit of the median photo.
   deleted.
 - **What leaves the folder:** the tiles in `work/tiles/photos/`, re-encoded
   without the photos' metadata (no GPS position, no camera), and the photos'
-  folder and file names, in `tiles.csv`, the index and `output/placement.csv`.
+  folder and file names, in `tiles.csv`, the index and `output/<project>/placement.csv`.
   Folder names can tell more than the pictures; look at `placement.csv` before
   you pass the output folder on.
 - **The settings page shows them** to any browser on this computer that opens
