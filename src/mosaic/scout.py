@@ -254,17 +254,18 @@ def compare(
     scouting.helpful = [(usable[j], float(per_sample[j])) for j in order if per_sample[j] > 0]
 
 
-def scout_film(
+def sample_film(
     cfg: Config,
     path: Path,
     layout: Layout,
-    target: Target,
-    library_best: np.ndarray,
     n: int,
     skips: tuple[float | None, float | None],
     deinterlace: bool,
-    ranges: list[str] | None,
 ) -> Scouting:
+    """``n`` samples of the film, cut and classified like tiles; nothing compared yet.
+
+    ``mosaic profile`` uses this too, for a candidate that is not in the library.
+    """
     t0 = time.monotonic()
     src = listed_source(cfg, path)
     opts = cfg.extract_options(src) if src else dict(cfg["extract"])
@@ -282,10 +283,27 @@ def scout_film(
         cfg, path, times, deinterlace or bool(opts.get("deinterlace")),
         (src.options.get("crop") if src else None), tile_size,
     )  # fmt: skip
-    result = Scouting(path, duration, samples, 0.0)
+    result = Scouting(path, duration, samples, time.monotonic() - t0)
     if not samples:
         result.error = "ffmpeg returned no frames"
-    compare(result, target, library_best, float(cfg["coverage"]["bad_delta_e"]), ranges)
+    return result
+
+
+def scout_film(
+    cfg: Config,
+    path: Path,
+    layout: Layout,
+    target: Target,
+    library_best: np.ndarray,
+    n: int,
+    skips: tuple[float | None, float | None],
+    deinterlace: bool,
+    ranges: list[str] | None,
+) -> Scouting:
+    t0 = time.monotonic()
+    result = sample_film(cfg, path, layout, n, skips, deinterlace)
+    if result.error is None:
+        compare(result, target, library_best, float(cfg["coverage"]["bad_delta_e"]), ranges)
     result.seconds = time.monotonic() - t0
     return result
 

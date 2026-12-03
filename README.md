@@ -45,6 +45,7 @@ uv run mosaic prepare                   # 2: crop bars, cut tiles, filter, dedup
 uv run mosaic index                     # 3: colour index, only films that changed
 uv run mosaic coverage                  #    which target colours the library lacks
 uv run mosaic scout FILM...             #    which of them a film would add, before extract
+uv run mosaic profile [FILM...]          #    which colour ranges each film supplies, no target
 uv run mosaic render                    # 4: everything in output/
 uv run mosaic ui                        #    tune the settings with a live preview
 ```
@@ -177,6 +178,42 @@ It is an estimate, and meant as one:
   repetition rules leave of it in the mosaic is not part of it.
 - A sample stands for a scene: "212 cells improved" means the film has these
   colours, not that it adds 212 tiles.
+
+### What each film supplies
+
+`scout` asks which film fills the gaps of *one* target. `profile` asks the other
+way round, without a target: which colour ranges does each film supply at all?
+That helps to choose films for a library that serves several targets, or to see
+what the library is short of before a target is chosen.
+
+```sh
+uv run mosaic profile                           # every film of the library
+uv run mosaic profile --range green             # ranked by their share of green
+uv run mosaic profile Domino ~/Movies/new.mkv   # a library film and a candidate
+```
+
+```
+Domino            1,582 tiles   dark muted yellow 17 % · mid muted yellow 14 % · mid muted green 14 % · …
+GoldenEye         1,258 tiles   black / dark grey 71 % · grey 11 % · dark muted blue 3 % · …
+new.mkv (*)         183 usable samples   mid muted blue 22 % · grey 17 % · …
+```
+
+The tiles are counted over the same named colour ranges `coverage` and `scout`
+report. Films of the library are read from their index, switched-off films
+included, which takes about a second; only usable tiles count. A video file is
+profiled from the samples `scout` would take (same options: `--samples`,
+`--skip-start`, `--skip-end`, `--deinterlace`) and marked `(*)` as an estimate.
+`--range` (a word of the range's name; repeatable) ranks the films by their
+share of tiles in those ranges and shows the tile count. `--image` saves a bar per
+film in the colours of its ranges to `output/profile/<film>.png`.
+
+What it does not say:
+
+- Each tile counts by its **mean** colour: a tile half lawn, half sky is one
+  mixed tone. A profile says whether a film *has* green, not whether it matches
+  a given cell; that is what `scout` answers, for a target.
+- Shares count tiles, and tiles come from scene changes: a film with many short
+  cuts in one setting weighs that setting more.
 
 ### Adding a film
 
