@@ -1,7 +1,7 @@
 # film-mosaic
 
 A photo-mosaic wallpaper for print: a large target image assembled from thousands
-of film stills. A pipeline of separate command-line steps that share one YAML
+of film stills, and of your own photos if you like. A pipeline of separate command-line steps that share one YAML
 configuration:
 
 ```
@@ -26,10 +26,11 @@ cp config.example.yaml config.yaml
 ```
 
 `config.yaml` is git-ignored: it holds local paths to films and target images.
-Use only footage and target images you have the rights to: the program works
-with whatever files you give it, and what you may do with the result (print it
-for your own wall, publish it, sell it) depends on those rights, not on this
-tool.
+Use only footage, photos and target images you have the rights to: the program
+works with whatever files you give it, and what you may do with the result (print
+it for your own wall, publish it, sell it) depends on those rights, not on this
+tool. That includes the people in your photos: a print for your own wall is one
+thing, publishing a mosaic in which they can be recognised needs their consent.
 Every setting is commented in [`config.example.yaml`](config.example.yaml); the
 defaults live in [`src/mosaic/config.py`](src/mosaic/config.py).
 
@@ -53,9 +54,9 @@ uv run mosaic ui                        #    tune the settings with a live previ
 uv run mosaic ui                        # opens http://127.0.0.1:8765/ in the browser
 ```
 
-A local page with the wallpaper size and print resolution, the matching and render settings (target
-image, use limit incl. unlimited, minimum distance, candidates, tint, seed) and
-the `prepare` filters.
+A local page with the wallpaper size and print resolution, the switch for your own
+photos, the matching and render settings (target image, use limit incl.
+unlimited, minimum distance, candidates, tint, seed) and the `prepare` filters.
 
 The mosaic always has the wallpaper's format; the target is cropped centrally to
 it. The page says how much a target loses, and **Fit height to the target's
@@ -135,6 +136,64 @@ uv run mosaic render
 Per film, any `extract` setting can be overridden (`skip_end_s` for end credits,
 `deinterlace: true` for TV recordings), and `crop` set by hand if the black-bar
 detection gets it wrong.
+
+### Your own photos
+
+Your photos can be tiles too, next to the film stills. They come from **one
+folder**, `photos/` next to `config.yaml` (`paths.photos_dir`), with every
+subfolder below it at any depth. They are used as a whole or not at all: there
+is no choice of single folders. JPEG, PNG, TIFF, WebP and HEIC/HEIF (the format
+phones save in) are read; other files are skipped.
+
+1. **Copy** the photos into `photos/`. Copy rather than move, so the originals
+   stay where they are: the folder is git-ignored and not a backup. A link to
+   your photo library does not work, see below.
+2. In the settings page, tick **My photos → include** under *Sources* and click
+   **Save and apply**. It cuts the photos into tiles (`prepare` for the photos
+   only; the films' tiles stay), then runs `index` and `render`. The preview
+   shows the photos once `index` is done. On the command line:
+
+   ```sh
+   # photos.enabled: true in config.yaml, then
+   uv run mosaic prepare --film photos
+   uv run mosaic index
+   ```
+
+3. After adding, removing or editing photos, click **Save and apply** again (or
+   run both commands again). The page notices the change and cuts the photos
+   anew.
+
+Switching the photos off takes them out of the library at the next **Save and
+apply**; their tiles stay in `work/tiles/photos/`, so switching them on again is
+quick as long as nothing changed.
+
+Each photo is turned upright as its EXIF orientation says and cropped centrally
+to the tile aspect: a portrait photo loses its top and bottom (a 3:4 portrait
+keeps about 42 % of its height in a 16:9 tile). There is no black-bar
+detection and no `extract` step; the filters and the dedupe work as for films,
+so blurry, dark or near-identical photos are rejected the same way. A photo
+smaller than a tile is upscaled; `prepare` says how many are, and the page shows
+the limit of the median photo.
+
+**Security and privacy.** Your photos are private in a way film stills are not.
+
+- **One fixed folder.** The folder is set in `config.yaml` only; the settings
+  page can switch it on and off but never choose a path. **Links are not
+  followed**, neither linked folders nor linked files: a link to your photo
+  library or home folder brings in nothing. Only what you copied in is read.
+- **The photos are only read.** Nothing in the folder is changed, moved or
+  deleted.
+- **What leaves the folder:** the tiles in `work/tiles/photos/`, re-encoded
+  without the photos' metadata (no GPS position, no camera), and the photos'
+  folder and file names, in `tiles.csv`, the index and `output/placement.csv`.
+  Folder names can tell more than the pictures; look at `placement.csv` before
+  you pass the output folder on.
+- **The settings page shows them** to any browser on this computer that opens
+  `http://127.0.0.1:8765/`. It is not reachable from other computers, but other
+  user accounts on the same computer can reach it. Stop the server when you are
+  done.
+- **Every photo goes through image decoders** (Pillow, and libheif for HEIC), as
+  in any image viewer. Put in photos you took or got from people you trust.
 
 ### Deleting a film after extracting it
 
@@ -220,6 +279,10 @@ uv run ruff format src tests
   titles and credits, or delete tiles by hand and re-run `index`.
 - The ffmpeg scene score is a frame difference: fast camera moves can count as
   cuts, slow dissolves may not. `min_gap_s` limits the effect.
+- Colour profiles are ignored: photos in a wide gamut (Display P3 from a phone)
+  are read as sRGB and look a little less saturated as tiles.
+- Photos are cropped centrally; a subject at the edge of a portrait photo can be
+  cut off.
 
 ## License
 

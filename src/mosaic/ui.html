@@ -183,6 +183,13 @@
     <div class="hint note" id="sizenote"></div>
   </div>
 
+  <h2>Sources</h2>
+  <div class="ctl">
+    <label>My photos
+      <span class="check"><input type="checkbox" id="photos_enabled"> include</span></label>
+    <div class="hint" id="photoshint"></div>
+  </div>
+
   <h2>Matching &amp; render</h2>
   <div class="ctl">
     <label>Target image</label>
@@ -522,14 +529,15 @@ function filmLimit(m) {
   const d = filmDpi[m.slug];
   const dpi = d === undefined ? ""
     : ` · <span class="${d < dpiValue() ? "down" : ""}">sharp up to ${d} dpi</span>`;
-  return ` · up to ${m.max_tile.join(" × ")} px${dpi}`;
+  const typical = m.kind === "photos" ? "median photo " : "";
+  return ` · ${typical}up to ${m.max_tile.join(" × ")} px${dpi}`;
 }
 
 function showFilters(f) {
   lastFilters = f;
   const films = f.films;
   let head = "<tr><th>Film</th>" + REASONS.map((r) => `<th>${r === "ok" ? "usable" : r.replace("_", " ")}</th>`).join("") + "</tr>";
-  const rows = films.map((m) => `<tr><td>${esc(m.film)} <span class="muted small">${m.frames} frames${filmLimit(m)}</span></td>` +
+  const rows = films.map((m) => `<tr><td>${esc(m.film)} <span class="muted small">${m.frames} ${m.kind === "photos" ? "photos" : "frames"}${filmLimit(m)}</span></td>` +
     REASONS.map((r) => { const n = m.new[r] || 0, o = m.now[r] || 0;
       return `<td>${n}${delta(n, o)}</td>`; }).join("") + "</tr>");
   if (films.length > 1) {
@@ -590,6 +598,8 @@ async function init() {
   const f = state.filters;
   for (const k of FILTERS) set(k, f[k]);
   $("dedupe_enabled").checked = f.dedupe_enabled;
+  $("photos_enabled").checked = state.photos.enabled;
+  showPhotos();
 
   for (const k of RENDER) if (k !== "seed") pair(k, updateMatch);
   $("seed").addEventListener("input", updateMatch);
@@ -626,6 +636,7 @@ async function init() {
   $("reseed").addEventListener("click", () => { set("seed", Math.floor(Math.random() * 1e6)); updateMatch(); });
   for (const k of FILTERS) pair(k, updateFilters);
   $("dedupe_enabled").addEventListener("change", updateFilters);
+  $("photos_enabled").addEventListener("change", showPhotos);
   for (const b of $("tabs").querySelectorAll("button"))
     b.addEventListener("click", () => selectTab(b.dataset.img));
   $("save").addEventListener("click", save);
@@ -760,8 +771,23 @@ function setupUpload() {
 // What config.yaml holds as far as the page knows, to warn before it is closed
 // with changes that were neither saved nor applied.
 let savedValues = null;
+function photosValues() { return {enabled: $("photos_enabled").checked}; }
 function pageValues() {
-  return JSON.stringify({render: renderValues(), filters: filterValues(), wallpaper: wallpaperValues()});
+  return JSON.stringify({render: renderValues(), filters: filterValues(), wallpaper: wallpaperValues(),
+                         photos: photosValues()});
+}
+
+// The photo folder is fixed in config.yaml; the page only switches it on or off.
+// Matching works on the loaded library, so a switch shows after Save and apply.
+function showPhotos() {
+  const p = state.photos, on = $("photos_enabled").checked, where = `<code>${esc(p.dir)}</code>`;
+  let text = p.count
+    ? `${p.count} photos in ${where}, subfolders included.`
+    : `No photos in ${where} yet: copy them there (subfolders are fine), then switch this on.`;
+  if (on !== p.loaded)
+    text += ` <b>Save and apply</b> ${on ? "adds them to" : "takes them out of"} the library; the preview follows.`;
+  $("photoshint").innerHTML = text;
+  $("photos_enabled").disabled = !p.count && !on;
 }
 function markSaved() { savedValues = pageValues(); }
 function unsaved() { return savedValues !== null && pageValues() !== savedValues; }
@@ -770,8 +796,9 @@ async function save() {
   $("save").disabled = true;
   try {
     const res = await api("/api/save", {render: renderValues(), filters: filterValues(),
-                                        wallpaper: wallpaperValues()});
+                                        wallpaper: wallpaperValues(), photos: photosValues()});
     state.saved_target = target;
+    state.photos.enabled = $("photos_enabled").checked;
     state.wallpaper.dpi = dpiValue();
     showTargets(); showDpiChoices(); markSaved();
     const next = res.needs_prepare || res.needs_prepare_size
@@ -793,9 +820,10 @@ async function apply(confirm) {
   $("apply").disabled = $("save").disabled = true;
   try {
     const res = await api("/api/apply", {render: renderValues(), filters: filterValues(),
-                                         wallpaper: wallpaperValues(), confirm});
+                                         wallpaper: wallpaperValues(), photos: photosValues(), confirm});
     if (res.confirm) { askConfirm(res); return; }
     state.saved_target = target;
+    state.photos.enabled = $("photos_enabled").checked;
     state.wallpaper.dpi = dpiValue();
     showTargets(); showDpiChoices(); markSaved();
     $("savemsg").textContent = res.saved.changed.length ? `Saved ${res.saved.changed.length} value(s).` : "";
@@ -856,8 +884,8 @@ function showJobStatus(st) {
 // After prepare + index the session holds a new library: new tile size and count.
 async function refreshLibrary() {
   const fresh = await api("/api/state");
-  Object.assign(state, {library: fresh.library, tile_px: fresh.tile_px});
-  updateMatch(); updateFilters();
+  Object.assign(state, {library: fresh.library, tile_px: fresh.tile_px, photos: fresh.photos});
+  showPhotos(); updateMatch(); updateFilters();
 }
 
 function showJob(outputDir) {

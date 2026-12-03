@@ -358,7 +358,7 @@ def wait(session, timeout=120):
 def values(session, **changes):
     s = session.state()
     body = {"render": {**MATCH, "max_uses_per_tile": None}, "filters": dict(s["filters"]),
-            "wallpaper": s["wallpaper"]}  # fmt: skip
+            "wallpaper": s["wallpaper"], "photos": {"enabled": s["photos"]["enabled"]}}  # fmt: skip
     for key, value in changes.items():
         body[key] = {**body[key], **value}
     return body
@@ -511,3 +511,64 @@ def test_a_failing_step_ends_the_job_with_its_output(server, project):
     assert "index: no luck" in job["error"] and job["log"] == ["index starts", "index: no luck"]
     assert session.broken is None  # index wrote nothing, the library is as it was
     assert call(base + "/api/match", MATCH)[0] == 200
+
+
+def add_photos(project, names):
+    """Photos with coarse noise, in subfolders, so they pass the filters as tiles."""
+    rng = np.random.default_rng(len(names))
+    for name in names:
+        path = project / "photos" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        small = rng.integers(0, 256, 3) + rng.integers(-90, 90, (30, 40, 1))
+        im = Image.fromarray(np.clip(small, 0, 255).astype(np.uint8))
+        im.resize((320, 240), Image.Resampling.NEAREST).save(path)
+
+
+def test_the_photo_switch_needs_photos(server, project):
+    base, session = server
+    photos = session.state()["photos"]
+    assert photos == {"enabled": False, "loaded": False, "dir": "photos", "count": 0}
+    status, body = call(base + "/api/save", values(session, photos={"enabled": True}))
+    assert status == 400 and b"no photos in photos" in body
+    assert not Config.load(project / "config.yaml").photos_enabled
+
+
+def test_switching_the_photos_on_and_off(server, project):
+    base, session = server
+    add_photos(project, [f"{y}/p{i}.jpg" for y in (2023, 2024) for i in range(8)])
+    assert session.state()["photos"]["count"] == 16
+    film_csv = project / "work" / "tiles" / "film" / "tiles.csv"
+    film_mtime = film_csv.stat().st_mtime_ns
+
+    on = values(session, photos={"enabled": True})
+    assert session.plan(on) == (
+        ["prepare-photos", "index", "render"],
+        ["the photos have not been cut into tiles yet"],
+    )
+    status, body = call(base + "/api/apply", on)  # no confirmation: the films stay
+    assert status == 200 and json.loads(body)["job"]["steps"][0] == "prepare-photos"
+    job = wait(session)
+    assert job["state"] == "done", "\n".join(job["log"])
+    assert session.generation == 1 and session.broken is None
+    assert "photos" in session.films and "Photos" in session.index.films
+    assert session.state()["photos"] | {"count": 0} == {
+        "enabled": True, "loaded": True, "dir": "photos", "count": 0,
+    }  # fmt: skip
+    assert film_csv.stat().st_mtime_ns == film_mtime  # the films were not re-cut
+    (photos,) = [f for f in session.filters(session.state()["filters"])["films"]
+                 if f["kind"] == "photos"]  # fmt: skip
+    assert photos["film"] == "Photos" and photos["frames"] == 16
+
+    assert session.plan(on)[0] == ["index", "render"]
+    add_photos(project, ["2024/new.jpg"])
+    assert session.plan(on)[1] == [
+        "photos were added, changed or removed since they were cut into tiles"
+    ]
+
+    status, body = call(base + "/api/apply", values(session, photos={"enabled": False}))
+    assert status == 200 and json.loads(body)["job"]["steps"] == ["index", "render"]
+    job = wait(session)
+    assert job["state"] == "done", "\n".join(job["log"])
+    assert session.generation == 2
+    assert "photos" not in session.films and "Photos" not in session.index.films
+    assert (project / "work" / "tiles" / "photos" / "tiles.csv").exists()  # kept for later

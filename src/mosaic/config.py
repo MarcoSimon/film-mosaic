@@ -18,10 +18,11 @@ import yaml
 MM_PER_INCH = 25.4
 
 DEFAULTS: dict[str, Any] = {
-    "paths": {"work_dir": "work", "output_dir": "output"},
+    "paths": {"work_dir": "work", "output_dir": "output", "photos_dir": "photos"},
     "wallpaper": {"width_mm": 4000, "height_mm": 2500, "dpi": 150},
     "tile": {"width_mm": 60, "aspect": "16:9", "fit": "exact"},
     "sources": [],
+    "photos": {"enabled": False},
     "extract": {
         "scene_threshold": 0.3,
         "analysis_fps": 10,
@@ -89,6 +90,10 @@ def parse_aspect(text: str | float) -> float:
     if not m:
         raise ValueError(f"aspect must look like '16:9', got {text!r}")
     return float(m.group(1)) / float(m.group(2))
+
+
+# The photo folder is one more source, under this name and slug.
+PHOTOS_NAME, PHOTOS_SLUG = "Photos", "photos"
 
 
 def slugify(name: str) -> str:
@@ -233,6 +238,11 @@ class Source:
     slug: str
     path: Path
     options: dict[str, Any]
+    kind: str = "film"  # film | photos
+
+    @property
+    def is_photos(self) -> bool:
+        return self.kind == "photos"
 
 
 class Config:
@@ -273,6 +283,15 @@ class Config:
         return self.work_dir / "tiles" / slug
 
     @property
+    def photos_dir(self) -> Path:
+        """The one folder photos are read from: fixed in the config, never from the page."""
+        return self.resolve(self.data["paths"]["photos_dir"])
+
+    @property
+    def photos_enabled(self) -> bool:
+        return bool(self.data["photos"]["enabled"])
+
+    @property
     def index_dir(self) -> Path:
         return self.work_dir / "index"
 
@@ -300,10 +319,14 @@ class Config:
             path = self.resolve(entry["path"])
             name = entry.get("name") or path.stem
             slug = slugify(name)
+            if slug == PHOTOS_SLUG:
+                raise SystemExit(f"the source name {name!r} is taken by the photo folder")
             if only and slug not in only and name not in only:
                 continue
             opts = {k: v for k, v in entry.items() if k not in ("name", "path")}
             out.append(Source(name=name, slug=slug, path=path, options=opts))
+        if self.photos_enabled and (not only or PHOTOS_SLUG in only or PHOTOS_NAME in only):
+            out.append(Source(PHOTOS_NAME, PHOTOS_SLUG, self.photos_dir, {}, kind="photos"))
         if only and not out:
             raise SystemExit(f"no source matches {only}")
         return out

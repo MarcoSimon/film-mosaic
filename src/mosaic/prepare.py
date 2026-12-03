@@ -14,9 +14,10 @@ from typing import Any
 
 import imagehash
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 from tqdm import tqdm
 
+from . import photos as photo_folder
 from .config import Config, Layout, Source
 from .extract import read_frames
 from .imaging import cover, laplacian_variance, luma, saturation
@@ -107,7 +108,8 @@ def detect_crop(
 class TileJob:
     frame: Path
     out: Path
-    crop: tuple[int, int, int, int]
+    # The picture area of a film frame; None for a photo: all of it, turned upright.
+    crop: tuple[int, int, int, int] | None
     size: tuple[int, int]
     quality: int
     hash_size: int
@@ -151,9 +153,13 @@ def classify(m: dict[str, float], f: dict[str, Any]) -> str:
 
 
 def make_tile(job: TileJob) -> dict[str, Any]:
-    x, y, w, h = job.crop
     with Image.open(job.frame) as im:
-        tile = cover(im.convert("RGB").crop((x, y, x + w, y + h)), job.size)
+        if job.crop is None:
+            picture = ImageOps.exif_transpose(im).convert("RGB")
+        else:
+            x, y, w, h = job.crop
+            picture = im.convert("RGB").crop((x, y, x + w, y + h))
+        tile = cover(picture, job.size)
     tile.save(job.out, quality=job.quality, subsampling=0)
     rgb = np.asarray(tile)
     out: dict[str, Any] = measure(rgb)
@@ -218,16 +224,14 @@ def tile_file(tiles_dir: Path, row: dict[str, str]) -> Path:
 # --------------------------------------------------------------------------- main
 
 
-def prepare_source(cfg: Config, source: Source, layout: Layout) -> dict[str, int]:
+def _film_frames(
+    cfg: Config, source: Source, layout: Layout
+) -> tuple[list[dict[str, str]], list[Path], tuple[int, int, int, int], dict[str, Any]]:
+    """A film's extracted frames and the one picture area (black bars cropped) of all."""
     pcfg = cfg["prepare"]
+    size = (layout.tile_w_px, layout.tile_h_px)
     frames = read_frames(cfg, source.slug)
     frames_dir = cfg.frames_dir(source.slug)
-    out_dir = cfg.tiles_dir(source.slug)
-    if out_dir.exists():
-        shutil.rmtree(out_dir)
-    out_dir.mkdir(parents=True)
-
-    # --- black bars
     crop_opt = source.options.get("crop")
     if crop_opt in (None, "auto"):
         n = int(pcfg["crop"]["sample_frames"])
@@ -250,26 +254,80 @@ def prepare_source(cfg: Config, source: Source, layout: Layout) -> dict[str, int
         f"[{source.slug}] picture area {crop[2]}x{crop[3]} at ({crop[0]},{crop[1]}) "
         f"of {frame_w}x{frame_h} ({how}, aspect {crop[2] / crop[3]:.2f})"
     )
-
-    # --- tiles
-    size = (layout.tile_w_px, layout.tile_h_px)
     factor = upscale_factor(crop, size)
     if factor > UPSCALE_TOLERANCE:
         print(
             f"[{source.slug}] warning: tiles of {size[0]}x{size[1]} px are upscaled "
             f"{factor:.2f}x from the picture area; sharp up to {layout.dpi / factor:.0f} dpi"
         )
+    paths = [frames_dir / r["file"] for r in frames]
+    return frames, paths, crop, {"frame_size": [frame_w, frame_h]}  # type: ignore[return-value]
+
+
+def _photo_frames(
+    cfg: Config, source: Source, layout: Layout
+) -> tuple[list[dict[str, str]], list[Path], tuple[int, int, int, int], dict[str, Any]]:
+    """The photos of the photo folder as frames: each one whole, turned upright.
+
+    Photos differ in size, so ``meta.json`` gets the picture area of the median
+    photo (by how large a tile it fills) as the folder's typical one.
+    """
+    size = (layout.tile_w_px, layout.tile_h_px)
+    files = photo_folder.scan(source.path)
+    photos, bad = photo_folder.read_photos(files)
+    if bad:
+        shown = ", ".join(bad[:5]) + (", ..." if len(bad) > 5 else "")
+        print(f"[{source.slug}] {len(bad)} files could not be read and are skipped: {shown}")
+    if not photos:
+        raise SystemExit(
+            f"[{source.slug}] no photos in {source.path}: copy photos there "
+            "or switch the photo folder off (photos.enabled)"
+        )
+    frames = [
+        {
+            "file": f"photo_{i:06d}.jpg",
+            "frame": p.rel,
+            "film": source.name,
+            "timestamp_s": "0.000",
+            "timecode": p.rel,
+        }  # fmt: skip
+        for i, p in enumerate(photos, start=1)
+    ]
+    by_size = sorted(photos, key=lambda p: upscale_factor((0, 0, *p.size), size))
+    upscaled = sum(upscale_factor((0, 0, *p.size), size) > UPSCALE_TOLERANCE for p in photos)
+    median = by_size[len(by_size) // 2].size
+    print(f"[{source.slug}] {len(photos)} photos in {source.path}, median {median[0]}x{median[1]}")
+    if upscaled:
+        print(
+            f"[{source.slug}] warning: {upscaled} photos are smaller than a tile of "
+            f"{size[0]}x{size[1]} px and get upscaled"
+        )
+    extra = {"picture": "median photo", "photos_fingerprint": photo_folder.fingerprint(files)}
+    return frames, [p.path for p in photos], (0, 0, *median), extra
+
+
+def prepare_source(cfg: Config, source: Source, layout: Layout) -> dict[str, int]:
+    pcfg = cfg["prepare"]
+    size = (layout.tile_w_px, layout.tile_h_px)
+    how_frames = _photo_frames if source.is_photos else _film_frames
+    frames, paths, crop, extra = how_frames(cfg, source, layout)
+    out_dir = cfg.tiles_dir(source.slug)
+    if out_dir.exists():
+        shutil.rmtree(out_dir)
+    out_dir.mkdir(parents=True)
+
+    # --- tiles
     hash_size = int(pcfg["dedupe"]["hash_size"])
     jobs = [
         TileJob(
-            frame=frames_dir / r["file"],
+            frame=path,
             out=out_dir / r["file"],
-            crop=crop,  # type: ignore[arg-type]
+            crop=None if source.is_photos else crop,
             size=size,
             quality=int(pcfg["jpeg_quality"]),
             hash_size=hash_size,
         )
-        for r in frames
+        for r, path in zip(frames, paths, strict=True)
     ]
     workers = int(pcfg["workers"]) or os.cpu_count() or 1
     with ProcessPoolExecutor(max_workers=workers) as pool:
@@ -307,7 +365,7 @@ def prepare_source(cfg: Config, source: Source, layout: Layout) -> dict[str, int
                 {
                     "file": r["file"],
                     "film": r["film"],
-                    "frame": r["file"],
+                    "frame": r.get("frame", r["file"]),
                     "timestamp_s": r["timestamp_s"],
                     "timecode": r["timecode"],
                     "status": "rejected" if reason else "ok",
@@ -320,7 +378,7 @@ def prepare_source(cfg: Config, source: Source, layout: Layout) -> dict[str, int
         "tile_w_px": size[0],
         "tile_h_px": size[1],
         "crop": list(crop),
-        "frame_size": [frame_w, frame_h],
+        **extra,
     }
     (out_dir / META_JSON).write_text(json.dumps(meta, indent=2), encoding="utf-8")
 

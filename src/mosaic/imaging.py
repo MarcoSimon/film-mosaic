@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import numpy as np
 from PIL import Image
+from pillow_heif import register_heif_opener
 
 Image.MAX_IMAGE_PIXELS = None
+# HEIC/HEIF, the format phones save photos in; every module that opens images imports this one.
+register_heif_opener()
 
 # sRGB (D65) -> XYZ
 _RGB2XYZ = np.array(

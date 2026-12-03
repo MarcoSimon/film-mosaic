@@ -13,5 +13,8 @@ work/
 output/
 targets/
 
+# Your own photos: private, and never meant for the repository
+photos/
+
 # macOS
 .DS_Store
