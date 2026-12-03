@@ -157,8 +157,12 @@ def test_match_returns_summary_and_images(server):
         status, data = call(f"{base}/img/{name}?v={res['version']}")
         assert status == 200 and Image.open(io.BytesIO(data)).format == "JPEG"
     status, data = call(base + "/img/preview")
-    cw, ch = session.thumbs(session.layout).size
-    assert Image.open(io.BytesIO(data)).size == (session.layout.cols * cw, session.layout.rows * ch)
+    # As wide as the cells, as high as the wallpaper's aspect asks for.
+    lay, (cw, _) = session.layout, session.thumbs(session.layout).size
+    assert Image.open(io.BytesIO(data)).size == (
+        lay.cols * cw,
+        round(lay.cols * cw * lay.height_px / lay.width_px),
+    )
 
     status, body = call(base + "/api/match", {**MATCH, "max_uses_per_tile": None})
     assert json.loads(body)["summary"]["limit"] is None

@@ -41,6 +41,12 @@ specific to this project and wins wherever the two differ.
   Tint and matching are shared with `render`, so a change there shows in both;
   anything added to `render.assemble` (a new per-tile effect) has to be added
   to the preview too, or the UI stops showing what gets printed.
+- **Preview and heatmaps have the wallpaper's shape, not the grid's.** A
+  preview cell is ~10 px wide, so its rounded height drifts the image's aspect
+  by up to ~5 %; `render_preview` scales the finished image to
+  `width_px : height_px`. `coverage.heatmap` draws over the whole grid and
+  cuts it like the print in `crop` mode. `tests/test_preview.py` holds both to
+  one pixel over portrait, landscape, `exact` and `crop`.
 - **The UI's wallpaper size and dpi are per request, not the prepared layout.**
   `Session.layout` is the layout the tiles were cut for (what `load_index`
   checks); `layout_for()` builds the one a request asks for, always from

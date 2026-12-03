@@ -59,8 +59,16 @@ def colour_name(lab: np.ndarray) -> str:
 def heatmap(
     target: Target, layout: Layout, values: np.ndarray, vmax: float, alpha: float, width: int
 ) -> Image.Image:
+    """ΔE per cell over the target in grey, ``width`` px wide.
+
+    It is drawn over the whole grid, then cut to the wallpaper like the print: in
+    ``crop`` mode the grid overshoots the wallpaper, so the border cells show only
+    in part and the map has the wallpaper's shape, not the grid's.
+    """
     base = target.image
-    height = round(width * base.height / base.width)
+    # The grid is drawn wider than ``width`` by its overshoot, so the cut map is ``width`` wide.
+    grid_width = round(width * layout.grid_w_px / layout.width_px)
+    width, height = grid_width, round(grid_width * base.height / base.width)
     base = base.resize((width, height), Image.Resampling.LANCZOS)
     # The target in grey, so the overlay colour is the only colour in the picture.
     grey = np.asarray(base.convert("L").convert("RGB"), dtype=np.float32)
@@ -79,6 +87,12 @@ def heatmap(
     a = alpha * (0.35 + 0.65 * a)
     out = grey * (1 - a) + np.asarray(cells, dtype=np.float32) * a
     img = Image.fromarray(out.clip(0, 255).astype(np.uint8))
+    if layout.crop_x or layout.crop_y:
+        sx, sy = width / layout.grid_w_px, height / layout.grid_h_px
+        x0, y0 = round(layout.crop_x * sx), round(layout.crop_y * sy)
+        cut_w = min(round(layout.width_px * sx), width - x0)
+        cut_h = min(round(cut_w * layout.height_px / layout.width_px), height - y0)
+        img = img.crop((x0, y0, x0 + cut_w, y0 + cut_h))
     return _with_legend(img, vmax)
 
 
