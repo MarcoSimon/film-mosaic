@@ -40,6 +40,9 @@ def cmd_extract(cfg: Config, args: argparse.Namespace) -> None:
     from .extract import extract_source
 
     for src in cfg.sources(args.film):
+        if src.is_photos:
+            print(f"[{src.slug}] photos need no extract: prepare reads them from {src.path}")
+            continue
         extract_source(cfg, src, args.max_duration, args.force)
 
 
@@ -119,7 +122,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     def film_arg(sp: argparse.ArgumentParser) -> None:
         sp.add_argument(
-            "--film", action="append", help="only this source (name or slug), repeatable"
+            "--film",
+            action="append",
+            help="only this source (name or slug, 'photos' for the photo folder), repeatable",
         )
 
     def match_args(sp: argparse.ArgumentParser) -> None:

@@ -79,6 +79,23 @@ specific to this project and wins wherever the two differ.
   the target `config.yaml` names. Tests replace `mosaic.ui.send2trash` (fixture
   `trash`): a test run must not fill the real Trash. The target caches are keyed
   by name *and* mtime, because a deleted name can be taken by a new upload.
+- **The photo folder is a source without frames.** `Config.sources()` appends
+  it (name `Photos`, slug `photos`, reserved for it) when `photos.enabled` is
+  set. `prepare` reads the photos straight from `paths.photos_dir`, each one
+  whole and turned upright by its EXIF orientation, with no black-bar
+  detection; there is no `extract` step and no `work/frames/photos/`. Its
+  `meta.json` holds the median photo's picture area (`"picture": "median
+  photo"`) and a `photos_fingerprint` of the folder, which the UI compares to
+  decide whether Save and apply needs the `prepare-photos` step.
+- **Never follow a link in the photo folder, and never write to it.** The UI
+  only switches the folder on and off; its path lives in `config.yaml` alone.
+  `photos.scan` walks without `followlinks` and skips linked files, and tile
+  JPEGs carry no EXIF of the photo (GPS, camera). Tests check all three; the
+  README promises them.
+- **Switching the photos changes the sources, not an index file.** After
+  `index` the session reloads when `cfg.sources()` differs from
+  `Session.sources` as well as when an index file changed; a new switch of the
+  same kind (single films) needs the same check.
 - **libvips stores resolution in pixels per mm**, not dpi (`render.open_canvas`
   divides by 25.4). `tiffsave(resunit="inch")` converts on write.
 - **Scene detection that finds nothing makes ffmpeg exit non-zero** ("Could not
@@ -92,7 +109,7 @@ specific to this project and wins wherever the two differ.
 
 ## Data
 
-`work/`, `output/`, `targets/` and `config.yaml` are git-ignored: films, frames,
+`work/`, `output/`, `targets/`, `photos/` and `config.yaml` are git-ignored: films, frames,
 tiles and renders are local and large (one film ≈ 200 MB of frames and tiles,
 one full render ≈ 1.4 GB plus a 1 GB temporary canvas).
 

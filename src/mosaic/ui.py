@@ -38,12 +38,14 @@ from PIL import Image
 from send2trash import send2trash
 
 from . import coverage
-from .config import Config, Layout, compute_layout, save_values
+from . import photos as photo_folder
+from .config import PHOTOS_SLUG, Config, Layout, compute_layout, save_values
 from .imaging import lab_to_rgb
 from .index import index_path, load_index
 from .jobs import JobBusy, JobRunner
 from .matching import Assignment, Target, assign, load_target
 from .prepare import (
+    META_JSON,
     TILES_CSV,
     UPSCALE_TOLERANCE,
     max_tile_size,
@@ -165,11 +167,14 @@ class Session:
         self.films: dict[str, tuple[list[dict[str, str]], list[dict[str, Any]], Path]] = {}
         # Picture area (black bars cropped) of every prepared film: what limits the dpi.
         self.pictures: dict[str, tuple[str, list[int]]] = {}
+        # The sources the library was loaded with; the photo switch changes them.
+        self.sources = tuple(src.slug for src in self.cfg.sources())
         for src in self.cfg.sources():
             if (self.cfg.tiles_dir(src.slug) / TILES_CSV).exists():
                 rows, meta = read_tiles(self.cfg, src.slug)
                 if meta.get("crop"):
-                    self.pictures[src.slug] = (src.name, meta["crop"])
+                    typical = f" ({meta['picture']})" if meta.get("picture") else ""
+                    self.pictures[src.slug] = (src.name + typical, meta["crop"])
                 self.films[src.slug] = (
                     rows,
                     [row_metrics(r) for r in rows],
@@ -409,6 +414,7 @@ class Session:
             "cells": L.cells,
             "targets": list(self.target_choices()),
             "target_dir": str(self.target_dir),
+            "photos": self.photos_state(),
             "saved_target": self.saved_target,
             "render": {
                 "max_uses_per_tile": r["max_uses_per_tile"] or None,
@@ -428,6 +434,48 @@ class Session:
         }
 
     # ---------------------------------------------------------------- matching
+
+    # ------------------------------------------------------------------- photos
+
+    def photos_state(self) -> dict[str, Any]:
+        """The photo folder: whether it is on (saved) and in the library (loaded)."""
+        return {
+            "enabled": self.cfg.photos_enabled,
+            "loaded": PHOTOS_SLUG in self.sources,
+            "dir": self._config_value(self.cfg.photos_dir),
+            "count": len(photo_folder.scan(self.cfg.photos_dir)),
+        }
+
+    def parse_photos(self, body: dict[str, Any] | None) -> bool:
+        """The photo switch of a request; without one, the config's.
+
+        Switching it on with an empty folder is refused: prepare would fail.
+        """
+        if body is None:
+            return self.cfg.photos_enabled
+        on = _bool(body.get("enabled"), "photos")
+        if on and not photo_folder.scan(self.cfg.photos_dir):
+            raise ValueError(
+                f"there are no photos in {self._config_value(self.cfg.photos_dir)} yet: "
+                "copy them there first"
+            )
+        return on
+
+    def photos_stale(self, tile_size: tuple[int, int]) -> str | None:
+        """Why the photo folder needs ``prepare-photos`` before it can be indexed, or None."""
+        d = self.cfg.tiles_dir(PHOTOS_SLUG)
+        if not (d / TILES_CSV).exists() or not (d / META_JSON).exists():
+            return "the photos have not been cut into tiles yet"
+        meta = json.loads((d / META_JSON).read_text(encoding="utf-8"))
+        files = photo_folder.scan(self.cfg.photos_dir)
+        if meta.get("photos_fingerprint") != photo_folder.fingerprint(files):
+            return "photos were added, changed or removed since they were cut into tiles"
+        if (meta["tile_w_px"], meta["tile_h_px"]) != tuple(tile_size):
+            return (
+                f"the photo tiles are {meta['tile_w_px']} × {meta['tile_h_px']} px, "
+                f"the wallpaper needs {tile_size[0]} × {tile_size[1]} px"
+            )
+        return None
 
     def parse_render(self, body: dict[str, Any]) -> dict[str, Any]:
         mu = body.get("max_uses_per_tile")
@@ -550,6 +598,7 @@ class Session:
             films.append(
                 {
                     "slug": slug,
+                    "kind": "photos" if slug == PHOTOS_SLUG else "film",
                     "film": rows[0]["film"] if rows else slug,
                     "frames": len(rows),
                     # The largest tile the film's picture area gives without upscaling.
@@ -599,6 +648,7 @@ class Session:
         r = self.parse_render(body.get("render") or {})
         f = self.parse_filters(body.get("filters") or {})
         wp = self.parse_wallpaper(body.get("wallpaper"))
+        photos = self.parse_photos(body.get("photos"))
         layout = self.layout_for(wp)
         target = self.target_choices().get(r["target"])
         if target is None:
@@ -608,6 +658,8 @@ class Session:
         updates.update({FILTER_KEYS[k]: v for k, v in f.items()})
         if body.get("wallpaper") is not None:
             updates.update({f"wallpaper.{k}": v for k, v in wp.items()})
+        if body.get("photos") is not None:
+            updates["photos.enabled"] = photos
         with self.lock:
             changed = save_values(self.config_path, updates)
             self.cfg = Config.load(self.config_path)
@@ -622,7 +674,7 @@ class Session:
     def library_busy(self) -> str | None:
         """Why the tiles cannot be read right now, or None."""
         job = self.jobs.running
-        if job and job.steps[job.step] in ("prepare", "index"):
+        if job and job.steps[job.step] in ("prepare", "prepare-photos", "index"):
             return f"the tile library is being rebuilt ({job.steps[job.step]}); back afterwards"
         return self.broken
 
@@ -644,8 +696,14 @@ class Session:
                 f"{layout.tile_w_px} × {layout.tile_h_px} px, "
                 f"the current ones are {self.index.tile_size[0]} × {self.index.tile_size[1]} px"
             )
+        if reasons:  # prepare cuts every source, the photo folder included when it is on
+            return ["prepare", "index", "render"], reasons
+        if self.parse_photos(body.get("photos")):
+            why = self.photos_stale((layout.tile_w_px, layout.tile_h_px))
+            if why:  # only the photos are cut; the films' tiles stay
+                return ["prepare-photos", "index", "render"], [why]
         # index is cheap when nothing changed, and catches a prepare run by hand.
-        return (["prepare", "index", "render"] if reasons else ["index", "render"]), reasons
+        return ["index", "render"], []
 
     def apply(self, body: dict[str, Any]) -> dict[str, Any]:
         """Save, then run the steps the saved values need.
@@ -670,7 +728,7 @@ class Session:
 
     def _after_step(self, step: str, ok: bool) -> None:
         """Keep the session in step with what a finished step did to the files."""
-        if step == "prepare":
+        if step in ("prepare", "prepare-photos"):
             # Either way the tiles on disk no longer belong to the loaded index.
             self.broken = (
                 "the tiles were re-cut but the index was not rebuilt: run Save and apply again"
@@ -678,7 +736,11 @@ class Session:
                 else "prepare did not finish, so tiles are missing: run Save and apply again"
             )
         elif step == "index":
-            if ok and (self.broken or self.index_stamp() != self._index_stamp):
+            # Switching the photo folder on or off changes the sources, not an index file.
+            sources = tuple(src.slug for src in self.cfg.sources())
+            if ok and (
+                self.broken or self.index_stamp() != self._index_stamp or sources != self.sources
+            ):
                 self.reload()
             elif not ok and self.index_stamp() != self._index_stamp:
                 self.broken = "index did not finish: run Save and apply again"

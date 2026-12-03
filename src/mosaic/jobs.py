@@ -24,8 +24,14 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-# The steps a job may run. Fixed here; a request only ever chooses among them.
-STEPS = ("prepare", "index", "render")
+# The steps a job may run, as ``mosaic`` arguments. Fixed here; a request only
+# ever chooses among them. ``prepare-photos`` cuts the photo folder's tiles alone.
+STEPS = {
+    "prepare": ["prepare"],
+    "prepare-photos": ["prepare", "--film", "photos"],
+    "index": ["index"],
+    "render": ["render"],
+}
 LOG_LINES = 200
 CANCEL_GRACE_S = 10.0
 # "rendering:  42%|████      | 31/74 [00:12<00:17, 2.5row/s]"
@@ -89,7 +95,7 @@ class JobRunner:
         self.job: Job | None = None
 
     def _mosaic(self, step: str) -> list[str]:
-        return [sys.executable, "-m", "mosaic.cli", "-c", str(self.config_path), step]
+        return [sys.executable, "-m", "mosaic.cli", "-c", str(self.config_path), *STEPS[step]]
 
     @property
     def running(self) -> Job | None:

@@ -10,6 +10,7 @@ dependencies = [
     "imagehash>=4.3",
     "numpy>=1.26",
     "pillow>=10.0",
+    "pillow-heif>=0.18",
     "pyvips>=2.2",
     "pyyaml>=6.0",
     "ruamel-yaml>=0.18",

@@ -5,6 +5,7 @@
 paths:
   work_dir: work        # frames/, tiles/, index/, render scratch
   output_dir: output    # mosaic.tif, strips/, preview, proof, placement, coverage
+  photos_dir: photos    # your own photos, subfolders included (see photos.enabled)
 
 wallpaper:
   width_mm: 4000
@@ -26,6 +27,11 @@ sources:
     # deinterlace: true         # TV recordings
     # skip_end_s: 420           # cut the end credits
     # crop: auto                # auto | none | [x, y, w, h] in frame pixels
+
+photos:
+  # Use the photos in paths.photos_dir as one more source, named "Photos".
+  # Copy them there: links are not followed. See "Your own photos" in README.md.
+  enabled: false
 
 extract:
   scene_threshold: 0.3      # 0-1, lower = more cuts detected
