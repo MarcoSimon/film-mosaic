@@ -40,7 +40,12 @@
   .filmsbtn { width: 100%; display: flex; justify-content: space-between; gap: 8px; text-align: left; }
   .filmsbtn span { color: var(--accent); flex: none; }
   .ftools { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; flex-wrap: wrap; }
-  .ftools input[type=search] { flex: 1; min-width: 160px; }
+  .ftools input[type=search] { flex: 1; min-width: 160px; padding: 6px 10px; font: inherit;
+       color: var(--ink); background: var(--bg); color-scheme: light dark;
+       border: 1px solid color-mix(in srgb, var(--muted) 55%, transparent); border-radius: 8px; }
+  .ftools input[type=search]::placeholder { color: var(--muted); }
+  .ftools input[type=search]:focus { outline: none; border-color: var(--accent);
+       box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent); }
   .fgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 4px 14px;
            max-height: 50vh; overflow-y: auto; }
   .fgrid label { display: flex; gap: 7px; align-items: flex-start; font-weight: 400; min-width: 0;
