@@ -354,6 +354,11 @@ class Session:
         factors = {name: upscale_factor(crop, size) for name, crop in self.pictures.values()}
         return {
             "sharp_dpi": int(layout.dpi / max(factors.values())) if factors else None,
+            # Per film, by slug: the filter table lists each film's own limit.
+            "film_dpi": {
+                slug: int(layout.dpi / upscale_factor(crop, size))
+                for slug, (_, crop) in self.pictures.items()
+            },
             "upscaled": [
                 {"film": name, "factor": round(f, 2)}
                 for name, f in factors.items()
@@ -544,6 +549,7 @@ class Session:
             old = [r["reason"] for r in rows]
             films.append(
                 {
+                    "slug": slug,
                     "film": rows[0]["film"] if rows else slug,
                     "frames": len(rows),
                     # The largest tile the film's picture area gives without upscaling.

@@ -429,6 +429,8 @@ function showZoom() {
 function showLayout(l) {
   $("layout").innerHTML = l.lines.map(esc).join("<br>");
   showSharpness(l);
+  filmDpi = l.film_dpi;
+  if (lastFilters) showFilters(lastFilters);  // each film's dpi limit depends on the size
   $("sizenote").innerHTML = l.needs_prepare
     ? "This size or resolution needs tiles of another pixel size: the preview already shows it; " +
       "<b>Save and apply</b> re-cuts them (prepare + index) before the render."
@@ -503,11 +505,23 @@ function delta(n, o) {
   return d === 0 ? "" : ` <span class="${d > 0 ? "up" : "down"} small">${d > 0 ? "+" : ""}${d}</span>`;
 }
 
+// What limits a film's tiles: the largest tile its picture area fills, and the
+// dpi up to which that stays sharp at the current wallpaper size (in warning
+// colour when the chosen dpi is above it).
+let filmDpi = {}, lastFilters = null;
+function filmLimit(m) {
+  if (!m.max_tile) return "";
+  const d = filmDpi[m.slug];
+  const dpi = d === undefined ? ""
+    : ` · <span class="${d < dpiValue() ? "down" : ""}">sharp up to ${d} dpi</span>`;
+  return ` · up to ${m.max_tile.join(" × ")} px${dpi}`;
+}
+
 function showFilters(f) {
+  lastFilters = f;
   const films = f.films;
   let head = "<tr><th>Film</th>" + REASONS.map((r) => `<th>${r === "ok" ? "usable" : r.replace("_", " ")}</th>`).join("") + "</tr>";
-  const rows = films.map((m) => `<tr><td>${esc(m.film)} <span class="muted small">${m.frames} frames` +
-    (m.max_tile ? ` · up to ${m.max_tile.join(" × ")} px` : "") + `</span></td>` +
+  const rows = films.map((m) => `<tr><td>${esc(m.film)} <span class="muted small">${m.frames} frames${filmLimit(m)}</span></td>` +
     REASONS.map((r) => { const n = m.new[r] || 0, o = m.now[r] || 0;
       return `<td>${n}${delta(n, o)}</td>`; }).join("") + "</tr>");
   if (films.length > 1) {
