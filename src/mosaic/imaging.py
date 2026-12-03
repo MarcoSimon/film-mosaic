@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 from PIL import Image
 from pillow_heif import register_heif_opener
@@ -66,6 +68,27 @@ def center_crop_to_aspect(img: Image.Image, aspect: float) -> Image.Image:
     nh = round(w / aspect)
     y0 = (h - nh) // 2
     return img.crop((0, y0, w, y0 + nh))
+
+
+def crop_box(
+    size: tuple[int, int],
+    aspect: float,
+    center: tuple[float, float] = (0.5, 0.5),
+    zoom: float = 1.0,
+) -> tuple[int, int, int, int]:
+    """A crop of width/height ``aspect`` from an image of ``size``, as a pixel box.
+
+    ``zoom`` 1 is the largest crop that fits, ``zoom`` 2 one half as wide. The crop
+    is centred on ``center`` (fractions of the image) and moved back inside the
+    image where that would cross an edge. Centred at zoom 1 it is exactly the crop
+    of ``center_crop_to_aspect``.
+    """
+    w, h = size
+    nw, nh = (h * aspect, h) if w / h > aspect else (w, w / aspect)
+    nw, nh = max(1, min(w, round(nw / zoom))), max(1, min(h, round(nh / zoom)))
+    x0 = min(max(math.floor(center[0] * w - nw / 2), 0), w - nw)
+    y0 = min(max(math.floor(center[1] * h - nh / 2), 0), h - nh)
+    return x0, y0, x0 + nw, y0 + nh
 
 
 def cover(

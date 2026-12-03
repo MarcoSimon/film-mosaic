@@ -48,8 +48,10 @@ from .config import (
     Config,
     Layout,
     Source,
+    TargetCrop,
     compute_layout,
     save_sources_enabled,
+    save_target_crops,
     save_values,
 )
 from .imaging import lab_to_rgb
@@ -170,6 +172,7 @@ class Session:
     def _load(self) -> None:
         """Config, index and tiles.csv from disk, with empty caches."""
         self.cfg = Config.load(self.config_path)
+        self.cfg.target_crops  # noqa: B018 - a broken entry stops here, with its reason
         # The layout the tiles were prepared for. The page may try another wallpaper
         # size: matching and the preview only need the tiles' colours and aspect,
         # so that works live; only the full render needs tiles at the new pixel size.
@@ -181,7 +184,7 @@ class Session:
         )
         self._subsets: dict[frozenset[str], tuple[TileIndex, np.ndarray]] = {}
         self._thumbs: dict[tuple[int, int], Thumbnails] = {}
-        self._targets: dict[tuple[tuple[str, int], Layout], Target] = {}
+        self._targets: dict[tuple[tuple[str, int], Layout, TargetCrop], Target] = {}
         self._last: tuple[tuple, Assignment] | None = None
         # tiles.csv of every prepared film: rows, their metrics, and the tiles folder
         self.films: dict[str, tuple[list[dict[str, str]], list[dict[str, Any]], Path]] = {}
@@ -263,8 +266,7 @@ class Session:
 
     @property
     def target_dir(self) -> Path:
-        current = self.cfg["render"]["target"]
-        return self.cfg.resolve(current).parent if current else self.cfg.base_dir / "targets"
+        return self.cfg.target_dir
 
     def target_choices(self) -> dict[str, Path]:
         d = self.target_dir
@@ -349,13 +351,31 @@ class Session:
             raise ValueError(f"unknown target image {name!r}")
         return (name, path.stat().st_mtime_ns)
 
-    def target(self, name: str, layout: Layout) -> Target:
-        key = (self._target_key(name), layout)
+    def target(self, name: str, layout: Layout, crop: TargetCrop | None = None) -> Target:
+        crop = crop or TargetCrop()
+        key = (self._target_key(name), layout, crop)
         if key not in self._targets:
             if len(self._targets) >= 8:  # each holds the full-resolution target image
                 self._targets.pop(next(iter(self._targets)))
-            self._targets[key] = load_target(self.target_dir / name, layout, self.index.grid)
+            self._targets[key] = load_target(self.target_dir / name, layout, self.index.grid, crop)
         return self._targets[key]
+
+    def target_crops(self) -> dict[str, dict[str, Any]]:
+        """The saved crop of every target in the folder that has one."""
+        names = self.target_choices()
+        return {n: c.to_dict() for n, c in self.cfg.target_crops.items() if n in names}
+
+    def parse_crops(self, body: Any) -> dict[str, TargetCrop | None]:
+        """The crops a save request holds for the target folder: every target in it,
+        None for those without one. Names no longer in the folder are left out."""
+        if not isinstance(body, dict):
+            raise ValueError("crops must map a target image to its crop")
+        names = self.target_choices()
+        crops: dict[str, TargetCrop | None] = dict.fromkeys(names)
+        for name, value in body.items():
+            if name in names and value is not None:
+                crops[name] = TargetCrop.parse(value, name)
+        return crops
 
     def thumbs(self, layout: Layout) -> Thumbnails:
         size = thumb_size(layout, self.preview_width)
@@ -409,6 +429,15 @@ class Session:
             "cells": L.cells,
             # Tiles are cut for one pixel size; another one needs prepare + index.
             "needs_prepare": (L.tile_w_px, L.tile_h_px) != tuple(self.index.tile_size),
+            # The shape of the target crop, and the part of it the print keeps
+            # (x, y, w, h as fractions; less than all of it only in ``crop`` mode).
+            "grid_aspect": L.grid_w_px / L.grid_h_px,
+            "print": [
+                L.crop_x / L.grid_w_px,
+                L.crop_y / L.grid_h_px,
+                L.width_px / L.grid_w_px,
+                L.height_px / L.grid_h_px,
+            ],
             **self.sharpness(L, self.parse_films(None) if films is None else films),
         }
 
@@ -456,8 +485,12 @@ class Session:
             raise ValueError(f"{name} is the target in config.yaml; save another one first")
         with self.lock:
             send2trash(path)
-            self._targets = {k: v for k, v in self._targets.items() if k[0] != name}
+            self._targets = {k: v for k, v in self._targets.items() if k[0][0] != name}
             self._target_thumbs = {k: v for k, v in self._target_thumbs.items() if k[0] != name}
+            # A new upload may take the name; it must not inherit this image's crop.
+            if name in self.cfg.target_crops:
+                save_target_crops(self.config_path, {name: None})
+                self.cfg = Config.load(self.config_path)
         return {"targets": list(self.target_choices())}
 
     # -------------------------------------------------------------------- state
@@ -481,6 +514,7 @@ class Session:
             "photos": self.photos_state(),
             "films": self.films_state(),
             "saved_target": self.saved_target,
+            "target_crops": self.target_crops(),
             "render": {
                 "max_uses_per_tile": r["max_uses_per_tile"] or None,
                 "min_distance_cells": r["min_distance_cells"],
@@ -601,16 +635,23 @@ class Session:
             "target": str(body.get("target")),
         }
 
+    @staticmethod
+    def parse_crop(body: Any) -> TargetCrop:
+        """The crop of the target a match request shows; centred at full size by default."""
+        return TargetCrop() if body is None else TargetCrop.parse(body, "the target")
+
     def match(self, body: dict[str, Any]) -> dict[str, Any]:
         s = self.parse_render(body)
         layout = self.layout_for(self.parse_wallpaper(body.get("wallpaper")))
         films = self.parse_films(body.get("films"))
+        crop = self.parse_crop(body.get("crop"))
         with self.lock:
-            target = self.target(s["target"], layout)
+            target = self.target(s["target"], layout, crop)
             library, ids = self.mosaic(films)
             t0 = time.monotonic()
-            key = (self._target_key(s["target"]), layout, films, s["max_uses_per_tile"],
-                   s["min_distance_cells"], s["candidates"], s["seed"])  # fmt: skip
+            key = (self._target_key(s["target"]), layout, target.crop, films,
+                   s["max_uses_per_tile"], s["min_distance_cells"], s["candidates"],
+                   s["seed"])  # fmt: skip
             if self._last and self._last[0] == key:
                 a = self._last[1]
             else:
@@ -653,6 +694,7 @@ class Session:
             return {
                 "version": self.version,
                 "layout": self.describe(layout, films),
+                "target": self.target_frame(s["target"], target),
                 "summary": {
                     "library": len(library),
                     "tiles_used": int((uses > 0).sum()),
@@ -684,6 +726,19 @@ class Session:
                     for n, c, m, lab in groups
                 ],
             }
+
+    @staticmethod
+    def target_frame(name: str, target: Target) -> dict[str, Any]:
+        """Where the crop lies in the target, for the frame the page draws over it."""
+        w, h = target.size
+        x0, y0, x1, y1 = target.box
+        return {
+            "name": name,
+            "size": [w, h],
+            "box": [x0 / w, y0 / h, (x1 - x0) / w, (y1 - y0) / h],
+            "crop": target.crop.to_dict(),
+            "max_zoom": target.max_zoom,
+        }
 
     # ----------------------------------------------------------------- filters
 
@@ -770,6 +825,7 @@ class Session:
         wp = self.parse_wallpaper(body.get("wallpaper"))
         photos = self.parse_photos(body.get("photos"))
         films = self.parse_films(body.get("films"))
+        crops = None if body.get("crops") is None else self.parse_crops(body["crops"])
         if body.get("films") is not None:
             with self.lock:
                 self.mosaic(films)  # refuses a mosaic without tiles
@@ -794,6 +850,8 @@ class Session:
                     self.config_path,
                     {src.slug: src.slug in films for src in self.film_sources()},
                 )
+            if crops is not None:
+                changed += save_target_crops(self.config_path, crops)
             self.cfg = Config.load(self.config_path)
         if not outside:
             self._seen = self.disk_stamp() or self._seen

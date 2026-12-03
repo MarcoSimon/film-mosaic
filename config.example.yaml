@@ -75,6 +75,11 @@ index:
 
 render:
   target: targets/target.jpg
+  # The part of each target that becomes the mosaic, by file name in the target folder
+  # (the settings page writes this). center: fractions of the image; zoom: 1 = as large
+  # as the wall's format fits, 2 = half as wide. A target without an entry is centred.
+  # target_crops:
+  #   beach.jpg: {center: [0.5, 0.35], zoom: 1.6}
   max_uses_per_tile: 8      # a number | null = unlimited; lower = more variety, higher = closer colours
                             # (a number too low to fill the grid is raised automatically)
   min_distance_cells: 4     # same tile at least this many cells apart (Chebyshev)

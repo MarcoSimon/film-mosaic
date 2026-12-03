@@ -58,9 +58,19 @@ A local page with the wallpaper size and print resolution, a switch per film and
 one for your own photos, the matching and render settings (target image, use limit incl.
 unlimited, minimum distance, candidates, tint, seed) and the `prepare` filters.
 
-The mosaic always has the wallpaper's format; the target is cropped centrally to
-it. The page says how much a target loses, and **Fit height to the target's
-format** sets the height so nothing is cut. A new size previews live, because
+The mosaic always has the wallpaper's format. The sidebar shows the active target
+with a red frame of that format: the part that becomes the mosaic, everything
+outside it darkened. Drag the frame to move it; drag a corner, scroll or pinch over
+it, or use the **Zoom** slider to make it smaller (the format stays locked). Once
+the frame has focus, the arrow keys move it (Shift for larger steps) and `+`/`-`
+zoom; **Reset** centres it at full size again. The preview follows live. Each
+target keeps its own frame, saved in `config.yaml` under `render.target_crops` by
+file name, and `mosaic render` and `mosaic coverage` cut the target there too. The
+zoom stops where the frame would have fewer target pixels than matching samples
+(`index.grid` per cell), so the cells never get upscaled, blurry colours. The frame
+is stored as centre and zoom, so after a change of the wall's size or format the
+same subject stays in the middle and the frame takes the new shape. **Fit height to
+the target's format** sets the height so nothing is cut. A new size previews live, because
 matching only needs the tiles' colours; if it changes the tile size in pixels,
 the full render needs `prepare` and `index` first (the page says so, and **Save and
 apply** runs them).
@@ -82,12 +92,13 @@ Ctrl-C does not: it cannot know what the page has not saved yet, so save before
 you stop it.
 
 Clicking the preview enlarges it in the page: a click zooms to full size, ← and →
-switch between preview and heatmaps, Esc closes. The sidebar shows the active target image; clicking it opens a gallery
+switch between preview and heatmaps, Esc closes. **Change …** below the active target image opens a gallery
 of every image in the folder of `render.target` (`targets/` by default) to pick
 another. A new one is added by dropping it anywhere on the page or choosing it in
 the file dialog (JPEG, PNG, TIFF or WebP). The × on an image in the gallery
 moves it to the system Trash after a few seconds, during which Undo keeps it;
-Finder's "Put Back" restores it later. The target saved in `config.yaml` has no ×. It is
+Finder's "Put Back" restores it later, centred, because deleting it also drops its
+frame from `config.yaml`. The target saved in `config.yaml` has no ×. It is
 copied into that folder and never overwrites another image there. After each change it shows, within about a second, a downscaled preview
 of the whole wallpaper, both coverage heatmaps, the missing colour ranges and the
 summary numbers (tiles used, max uses, mean/median/95 % ΔE, best possible ΔE).
@@ -276,7 +287,8 @@ perceptual hash, keeping the sharpest of each group. Rejected tiles are kept in
 stores it per film in `work/index/<film>.npz`. A film is only re-indexed when its
 `tiles.csv` changed.
 
-**4. render** maps the target image onto the grid and picks a tile per cell from a
+**4. render** cuts the target to the grid's format (centred at full size, or the
+frame chosen on the settings page), maps it onto the grid and picks a tile per cell from a
 KD-tree of the features, visiting cells in random order so no region gets first
 pick. Repetition rules: `max_uses_per_tile` (a fixed number, default 8) and
 `min_distance_cells` between equal tiles; when the nearest candidates are used up
