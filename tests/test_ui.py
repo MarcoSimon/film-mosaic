@@ -1,0 +1,464 @@
+"""The settings UI: preview renderer, filter re-classification and the HTTP API."""
+
+import csv
+import io
+import json
+import re
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+import imagehash
+import numpy as np
+import pytest
+from PIL import Image
+
+from mosaic.config import Config
+from mosaic.index import build_source
+from mosaic.prepare import TILE_FIELDS, measure, reject_reasons
+from mosaic.ui import Session, make_server
+
+CONFIG = """\
+sources:
+  - name: Film
+    path: film.mp4
+wallpaper: {width_mm: 300, height_mm: 200, dpi: 30}
+tile: {width_mm: 50}
+prepare:
+  filters:
+    min_sharpness: 0   # noise tiles are sharp anyway; keep the comment
+render:
+  target: targets/target.jpg
+  max_uses_per_tile: 8      # a number | null = unlimited
+"""
+
+
+@pytest.fixture
+def project(tmp_path):
+    """A prepared and indexed library of 60 coloured noise tiles, a target, a config."""
+    (tmp_path / "config.yaml").write_text(CONFIG, encoding="utf-8")
+    cfg = Config.load(tmp_path / "config.yaml")
+    layout = cfg.layout()
+    size = (layout.tile_w_px, layout.tile_h_px)
+    tiles = cfg.tiles_dir("film")
+    tiles.mkdir(parents=True)
+    rng = np.random.default_rng(0)
+    metrics, files = [], []
+    for i in range(60):
+        base = rng.integers(0, 256, 3)
+        noise = rng.integers(-90, 90, (size[1], size[0], 1))  # grey noise: contrast
+        im = Image.fromarray(np.clip(base + noise, 0, 255).astype(np.uint8))
+        name = f"scene_{i:06d}.jpg"
+        im.save(tiles / name)
+        m = {k: round(v, 4) for k, v in measure(np.asarray(im)).items()}
+        m["phash"] = str(imagehash.phash(im, hash_size=8))
+        metrics.append(m)
+        files.append(name)
+    reasons = reject_reasons(metrics, cfg["prepare"])
+    assert reasons.count("") > 40, reasons
+    with (tiles / "tiles.csv").open("w", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=TILE_FIELDS)
+        w.writeheader()
+        for i, (name, m, reason) in enumerate(zip(files, metrics, reasons, strict=True)):
+            if reason:  # where prepare would have moved it
+                (tiles / "_rejected" / reason).mkdir(parents=True, exist_ok=True)
+                (tiles / name).replace(tiles / "_rejected" / reason / name)
+            w.writerow(
+                {"file": name, "film": "Film", "frame": name, "timestamp_s": f"{i}.000",
+                 "timecode": f"00:00:{i:02d}.000", "status": "rejected" if reason else "ok",
+                 "reason": reason, **m}
+            )  # fmt: skip
+    (tiles / "meta.json").write_text(json.dumps({"tile_w_px": size[0], "tile_h_px": size[1]}))
+    (src,) = cfg.sources()
+    build_source(cfg, src)
+    (tmp_path / "targets").mkdir()
+    Image.radial_gradient("L").convert("RGB").resize((300, 200)).save(
+        tmp_path / "targets" / "target.jpg"
+    )
+    return tmp_path
+
+
+@pytest.fixture
+def server(project):
+    session = Session(project / "config.yaml", preview_width=300, heatmap_width=200)
+    srv = make_server(session)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{srv.server_address[1]}", session
+    srv.shutdown()
+    srv.server_close()
+
+
+def call(url, body=None, headers=None, ctype="application/json"):
+    data = None if body is None else json.dumps(body).encode()
+    h = {"Content-Type": ctype} if data is not None else {}
+    req = urllib.request.Request(url, data=data, headers={**h, **(headers or {})})
+    try:
+        with urllib.request.urlopen(req) as res:
+            return res.status, res.read()
+    except urllib.error.HTTPError as err:
+        return err.code, err.read()
+
+
+MATCH = {"target": "target.jpg", "max_uses_per_tile": 8, "min_distance_cells": 2,
+         "candidates": 16, "tint": 0.1, "seed": 1}  # fmt: skip
+
+
+def test_match_returns_summary_and_images(server):
+    base, session = server
+    status, body = call(base + "/api/state")
+    state = json.loads(body)
+    assert status == 200 and state["targets"] == ["target.jpg"]
+    assert state["render"]["max_uses_per_tile"] == 8
+
+    status, body = call(base + "/api/match", MATCH)
+    res = json.loads(body)
+    assert status == 200
+    s = res["summary"]
+    assert s["cells"] == session.layout.cells
+    assert s["max_uses"] <= s["limit"] and s["mean"] >= s["best_mean"]
+    for name in ("preview", "coverage_library", "coverage_mosaic"):
+        status, data = call(f"{base}/img/{name}?v={res['version']}")
+        assert status == 200 and Image.open(io.BytesIO(data)).format == "JPEG"
+    status, data = call(base + "/img/preview")
+    cw, ch = session.thumbs(session.layout).size
+    assert Image.open(io.BytesIO(data)).size == (session.layout.cols * cw, session.layout.rows * ch)
+
+    status, body = call(base + "/api/match", {**MATCH, "max_uses_per_tile": None})
+    assert json.loads(body)["summary"]["limit"] is None
+
+
+def test_filters_recount_from_tiles_csv(server):
+    base, session = server
+    current = session.state()["filters"]
+    status, body = call(base + "/api/filters", current)
+    res = json.loads(body)
+    assert status == 200 and not res["needs_prepare"]
+    (film,) = res["films"]
+    assert film["new"] == film["now"] and film["frames"] == 60
+
+    status, body = call(base + "/api/filters", {**current, "min_mean_luma": 255})
+    res = json.loads(body)
+    (film,) = res["films"]
+    assert res["needs_prepare"] and film["new"].get("ok", 0) == 0
+    sample = res["samples"]["dark"][0]
+    assert sample["was"] == "ok"  # newly rejected ones come first
+    assert call(base + sample["url"])[0] == 200
+
+
+def test_tile_endpoint_serves_only_listed_tiles(server):
+    base, _ = server
+    assert call(base + "/tile/film/scene_000000.jpg")[0] == 200
+    assert call(base + "/tile/film/tiles.csv")[0] == 404
+    assert call(base + "/tile/film/..%2F..%2F..%2Fconfig.yaml")[0] == 404
+    assert call(base + "/tile/other/scene_000000.jpg")[0] == 404
+
+
+def test_save_keeps_comments(server, project):
+    base, session = server
+    body = {"render": {**MATCH, "max_uses_per_tile": None, "tint": 0.25},
+            "filters": {**session.state()["filters"], "min_sharpness": 12}}  # fmt: skip
+    status, res = call(base + "/api/save", body)
+    assert status == 200
+    res = json.loads(res)
+    assert "render.tint" in res["changed"] and "prepare.filters.min_sharpness" in res["changed"]
+    text = (project / "config.yaml").read_text(encoding="utf-8")
+    assert re.search(r"max_uses_per_tile: null +# a number \| null = unlimited", text)
+    assert re.search(r"min_sharpness: 12 +# noise tiles are sharp anyway; keep the comment", text)
+    assert "target: targets/target.jpg" in text
+    cfg = Config.load(project / "config.yaml")
+    assert cfg["render"]["tint"] == 0.25 and cfg["render"]["min_distance_cells"] == 2
+    assert session.state()["render"]["tint"] == 0.25
+
+
+def test_requests_are_checked(server):
+    base, _ = server
+    assert call(base + "/api/save", {}, ctype="text/plain")[0] == 415
+    assert call(base + "/api/state", headers={"Host": "evil.example"})[0] == 403
+    status, body = call(base + "/api/match", {**MATCH, "tint": "a lot"})
+    assert status == 400 and b"tint" in body
+    assert call(base + "/api/match", {**MATCH, "target": "../config.yaml"})[0] == 400
+
+
+def upload(base, data, name, ctype="image/png"):
+    req = urllib.request.Request(
+        base + "/api/targets",
+        data=data,
+        headers={"Content-Type": ctype, "X-Filename": urllib.parse.quote(name)},
+    )
+    try:
+        with urllib.request.urlopen(req) as res:
+            return res.status, json.loads(res.read())
+    except urllib.error.HTTPError as err:
+        return err.code, json.loads(err.read())
+
+
+def png(colour, size=(120, 80)):
+    buf = io.BytesIO()
+    Image.new("RGB", size, colour).save(buf, "PNG")
+    return buf.getvalue()
+
+
+def test_upload_adds_a_selectable_target(server, project):
+    base, _ = server
+    status, res = upload(base, png("red"), "Sonnenuntergang am Meer.png")
+    assert status == 200 and res["name"] == "Sonnenuntergang-am-Meer.png"
+    assert res["targets"] == ["Sonnenuntergang-am-Meer.png", "target.jpg"]
+    assert (project / "targets" / "Sonnenuntergang-am-Meer.png").read_bytes() == png("red")
+
+    # The same bytes again reuse the file, other bytes under that name get a new one.
+    assert upload(base, png("red"), "Sonnenuntergang am Meer.png")[1]["name"] == res["name"]
+    assert upload(base, png("blue"), "Sonnenuntergang am Meer.png")[1]["name"] == (
+        "Sonnenuntergang-am-Meer-2.png"
+    )
+
+    status, thumb = call(base + "/target/Sonnenuntergang-am-Meer.png")
+    assert status == 200 and Image.open(io.BytesIO(thumb)).width <= 320
+    status, body = call(base + "/api/match", {**MATCH, "target": res["name"]})
+    assert status == 200
+
+
+def test_upload_is_checked(server, project):
+    base, _ = server
+    # A path in the file name ends up as a plain name inside targets/.
+    status, res = upload(base, png("green"), "../../etc/evil.png")
+    assert status == 200 and res["name"] == "evil.png"
+    assert (project / "targets" / "evil.png").exists()
+    assert not (project / "evil.png").exists()
+
+    assert upload(base, b"not an image", "x.png")[0] == 400
+    assert upload(base, png("green"), "x.jpg", ctype="image/jpeg")[0] == 400  # PNG bytes
+    assert upload(base, png("green", (8, 8)), "tiny.png")[0] == 400
+    assert upload(base, png("green"), "x.png", ctype="text/plain")[0] == 415
+    assert call(base + "/target/..%2Fconfig.yaml")[0] == 404
+    assert call(base + "/target/missing.png")[0] == 404
+
+
+@pytest.fixture
+def trash(monkeypatch, tmp_path):
+    """Stand-in for the system trash, so tests never touch the real one."""
+    bin_ = tmp_path / "trash"
+    bin_.mkdir()
+
+    def fake(path):
+        path = Path(path)
+        path.replace(bin_ / path.name)
+
+    monkeypatch.setattr("mosaic.ui.send2trash", fake)
+    return bin_
+
+
+def test_delete_moves_a_target_to_the_trash(server, project, trash):
+    base, _ = server
+    name = upload(base, png("red"), "red.png")[1]["name"]
+    call(base + "/target/" + name)  # fill the thumbnail cache
+    status, body = call(base + "/api/match", {**MATCH, "target": name})
+    red = json.loads(body)["summary"]["best_mean"]
+
+    status, body = call(base + "/api/targets/delete", {"name": name})
+    assert status == 200 and json.loads(body)["targets"] == ["target.jpg"]
+    assert (trash / name).exists() and not (project / "targets" / name).exists()
+    assert call(base + "/target/" + name)[0] == 404
+    assert call(base + "/api/match", {**MATCH, "target": name})[0] == 400
+
+    # A different image under the freed name must not be served from the old caches.
+    assert upload(base, png("blue"), "red.png")[1]["name"] == name
+    status, thumb = call(base + "/target/" + name)
+    r, g, b = Image.open(io.BytesIO(thumb)).convert("RGB").getpixel((5, 5))
+    assert b > 240 and r < 15 and g < 15
+    status, body = call(base + "/api/match", {**MATCH, "target": name})
+    assert json.loads(body)["summary"]["best_mean"] != red
+
+
+def test_delete_refuses_the_saved_target_and_unknown_names(server, project, trash):
+    base, session = server
+    assert session.state()["saved_target"] == "target.jpg"
+    status, body = call(base + "/api/targets/delete", {"name": "target.jpg"})
+    assert status == 400 and b"config.yaml" in body
+    assert (project / "targets" / "target.jpg").exists()
+    for name in ("missing.png", "../config.yaml", None):
+        assert call(base + "/api/targets/delete", {"name": name})[0] == 400
+    assert not any(trash.iterdir())
+
+
+def test_match_with_another_wallpaper_size(server):
+    base, session = server
+    state = session.state()
+    assert state["wallpaper"] == {"width_mm": 300, "height_mm": 200}
+    assert not state["layout"]["needs_prepare"]
+
+    status, body = call(
+        base + "/api/match", {**MATCH, "wallpaper": {"width_mm": 300, "height_mm": 400}}
+    )
+    res = json.loads(body)
+    assert status == 200 and res["layout"]["cells"] > state["layout"]["cells"]
+    _, data = call(base + "/img/preview")
+    w, h = Image.open(io.BytesIO(data)).size
+    assert h > w  # portrait wall, portrait preview
+
+    for bad in ({"width_mm": 50, "height_mm": 200}, {"width_mm": 20000, "height_mm": 20000}):
+        assert call(base + "/api/match", {**MATCH, "wallpaper": bad})[0] == 400
+
+
+def test_save_writes_the_wallpaper_size(server, project):
+    base, session = server
+    body = {"render": MATCH, "filters": session.state()["filters"],
+            "wallpaper": {"width_mm": 300, "height_mm": 170}}  # fmt: skip
+    status, res = call(base + "/api/save", body)
+    res = json.loads(res)
+    assert status == 200 and "wallpaper.height_mm" in res["changed"]
+    assert Config.load(project / "config.yaml")["wallpaper"]["height_mm"] == 170
+    assert (
+        res["needs_prepare_size"]
+        == session.describe(session.layout_for({"width_mm": 300, "height_mm": 170}))[
+            "needs_prepare"
+        ]
+    )
+
+
+# --------------------------------------------------------------- save and apply
+
+
+@pytest.fixture
+def frames(project):
+    """Frames for the project's film, so a real prepare can re-cut the tiles."""
+    cfg = Config.load(project / "config.yaml")
+    d = cfg.frames_dir("film")
+    d.mkdir(parents=True)
+    rng = np.random.default_rng(1)
+    rows = ["file,film,source,timestamp_s,timecode,method"]
+    for i in range(40):
+        base = rng.integers(0, 256, 3)
+        # Coarse noise, so the contrast survives scaling the frame down to a tile.
+        noise = rng.integers(-90, 90, (18, 32, 1))
+        im = Image.fromarray(np.clip(base + noise, 0, 255).astype(np.uint8))
+        name = f"frame_{i:06d}.jpg"
+        im.resize((320, 180), Image.Resampling.NEAREST).save(d / name)
+        rows.append(f"{name},Film,film.mp4,{i}.000,00:00:{i:02d}.000,scene")
+    (d / "frames.csv").write_text("\n".join(rows) + "\n", encoding="utf-8")
+    return project
+
+
+def wait(session, timeout=120):
+    t0 = time.monotonic()
+    while session.jobs.running:
+        assert time.monotonic() - t0 < timeout, session.jobs.status()
+        time.sleep(0.1)
+    return session.jobs.status()
+
+
+def values(session, **changes):
+    s = session.state()
+    body = {"render": {**MATCH, "max_uses_per_tile": None}, "filters": dict(s["filters"]),
+            "wallpaper": s["wallpaper"]}  # fmt: skip
+    for key, value in changes.items():
+        body[key] = {**body[key], **value}
+    return body
+
+
+def test_save_alone_starts_no_job(server):
+    base, session = server
+    status, _ = call(base + "/api/save", values(session))
+    assert status == 200 and session.jobs.status() is None
+    assert json.loads(call(base + "/api/job")[1])["job"] is None
+
+
+def test_apply_without_tile_changes_renders(server, project):
+    base, session = server
+    status, body = call(base + "/api/apply", values(session))
+    res = json.loads(body)
+    assert status == 200 and res["job"]["steps"] == ["index", "render"]
+    job = wait(session)
+    assert job["state"] == "done", "\n".join(job["log"])
+    assert (project / "output" / "mosaic.tif").exists()
+    assert not (project / "work" / "render" / "canvas.raw").exists()
+    assert session.generation == 0  # the index was up to date: nothing to reload
+    assert Config.load(project / "config.yaml")["render"]["max_uses_per_tile"] is None
+
+
+def test_apply_with_new_filters_asks_then_rebuilds(server, frames):
+    base, session = server
+    before = len(session.index)
+    body = values(session, filters={"min_mean_luma": 120})
+    status, res = call(base + "/api/apply", body)
+    res = json.loads(res)
+    assert status == 200 and res["confirm"] == ["prepare", "index", "render"]
+    assert "usable" in res["reasons"][0]
+    # Nothing is saved or started before the confirmation.
+    assert Config.load(frames / "config.yaml")["prepare"]["filters"]["min_mean_luma"] != 120
+    assert session.jobs.status() is None
+
+    status, res = call(base + "/api/apply", {**body, "confirm": True})
+    assert status == 200, res
+    job = wait(session)
+    assert job["state"] == "done", "\n".join(job["log"])
+    assert session.generation == 1 and session.broken is None
+    assert 0 < len(session.index) < before
+    assert len(session.index) == sum(r["status"] == "ok" for r in session.films["film"][0])
+    assert call(base + "/api/match", MATCH)[0] == 200
+    assert (frames / "output" / "mosaic.tif").exists()
+
+
+def test_apply_with_new_tile_size_names_the_reason(server):
+    _, session = server
+    # 150 mm high: 59 x 36 px tiles instead of 59 x 34 px
+    steps, reasons = session.plan(values(session, wallpaper={"width_mm": 300, "height_mm": 150}))
+    assert steps == ["prepare", "index", "render"]
+    assert reasons == [
+        "this wallpaper size needs tiles of 59 × 36 px, the current ones are 59 × 34 px"
+    ]
+
+
+SLOW_STEP = """\
+import sys, time
+for i in range(1000):
+    sys.stderr.write(f"\\rworking: {i % 100:3d}%|##        | {i}/1000")
+    sys.stderr.flush()
+    time.sleep(0.05)
+"""
+
+
+def test_a_running_job_blocks_saving_and_the_tiles(server):
+    base, session = server
+    session.jobs.command = lambda step: [sys.executable, "-c", SLOW_STEP]
+    body = values(session, filters={"min_mean_luma": 120})
+    status, res = call(base + "/api/apply", {**body, "confirm": True})
+    assert status == 200 and json.loads(res)["job"]["name"] == "prepare"
+
+    deadline = time.monotonic() + 10
+    while not (session.jobs.status()["percent"] or 0) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    st = json.loads(call(base + "/api/job")[1])
+    assert st["job"]["bar"] == "working" and st["job"]["percent"] is not None
+    assert "prepare" in st["busy"]
+    for path in ("/api/save", "/api/apply"):
+        assert call(base + path, body)[0] == 409
+    assert call(base + "/api/match", MATCH)[0] == 409
+    assert call(base + "/api/filters", session.state()["filters"])[0] == 409
+
+    status, res = call(base + "/api/job/cancel", {})
+    assert status == 200
+    job = wait(session, 15)
+    assert job["state"] == "cancelled" and job["name"] == "prepare"
+    # An unfinished prepare leaves the tiles unusable until the next Save and apply.
+    status, res = call(base + "/api/match", MATCH)
+    assert status == 409 and b"prepare did not finish" in res
+    assert session.plan(values(session))[0][0] == "prepare"
+
+
+def test_a_failing_step_ends_the_job_with_its_output(server, project):
+    base, session = server
+    session.jobs.command = lambda step: [
+        sys.executable, "-c", f"print('{step} starts'); raise SystemExit('{step}: no luck')"
+    ]  # fmt: skip
+    (project / "work" / "render").mkdir(parents=True)
+    (project / "work" / "render" / "canvas.raw").write_bytes(b"x")
+    call(base + "/api/apply", values(session))
+    job = wait(session, 15)
+    assert job["state"] == "failed" and job["name"] == "index"
+    assert "index: no luck" in job["error"] and job["log"] == ["index starts", "index: no luck"]
+    assert session.broken is None  # index wrote nothing, the library is as it was
+    assert call(base + "/api/match", MATCH)[0] == 200

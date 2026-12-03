@@ -1,0 +1,210 @@
+# film-mosaic
+
+A photo-mosaic wallpaper for print: a large target image assembled from thousands
+of film stills. A pipeline of separate command-line steps that share one YAML
+configuration:
+
+```
+extract  ->  prepare  ->  index  ->  render
+frames       tiles        colour      mosaic.tif, strips, preview,
+(ffmpeg)     (cropped,    features    A3 proof, placement list,
+             filtered,    per film    coverage heatmap
+             deduped)
+```
+
+Every size is derived from the configuration: wallpaper size, print resolution and
+nominal tile width/aspect give the grid, the tile pixel size and the strip layout.
+The defaults (4000 x 2500 mm, 150 dpi, 60 mm tiles at 16:9) give a
+67 x 74 grid of 4958 tiles and a 23622 x 14764 px (349 MP) image.
+
+## Setup
+
+```sh
+brew install ffmpeg vips    # ffmpeg/ffprobe and libvips (for pyvips)
+uv sync                     # Python environment in .venv
+cp config.example.yaml config.yaml
+```
+
+`config.yaml` is git-ignored: it holds local paths to films and target images.
+Use only footage and target images you have the rights to: the program works
+with whatever files you give it, and what you may do with the result (print it
+for your own wall, publish it, sell it) depends on those rights, not on this
+tool.
+Every setting is commented in [`config.example.yaml`](config.example.yaml); the
+defaults live in [`src/mosaic/config.py`](src/mosaic/config.py).
+
+## Usage
+
+All commands take `-c/--config` (default `config.yaml`).
+
+```sh
+uv run mosaic info                      # derived grid, tile size, usable tiles so far
+uv run mosaic extract                   # 1: frames of every film in `sources`
+uv run mosaic prepare                   # 2: crop bars, cut tiles, filter, dedupe
+uv run mosaic index                     # 3: colour index, only films that changed
+uv run mosaic coverage                  #    which target colours the library lacks
+uv run mosaic render                    # 4: everything in output/
+uv run mosaic ui                        #    tune the settings with a live preview
+```
+
+### Tuning the settings
+
+```sh
+uv run mosaic ui                        # opens http://127.0.0.1:8765/ in the browser
+```
+
+A local page with the wallpaper size, the matching and render settings (target
+image, use limit incl. unlimited, minimum distance, candidates, tint, seed) and
+the `prepare` filters.
+
+The mosaic always has the wallpaper's format; the target is cropped centrally to
+it. The page says how much a target loses, and **Fit height to the target's
+format** sets the height so nothing is cut. A new size previews live, because
+matching only needs the tiles' colours; if it changes the tile size in pixels,
+the full render needs `prepare` and `index` first (the page says so, and **Save and
+apply** runs them).
+
+Clicking the preview enlarges it in the page: a click zooms to full size, ← and →
+switch between preview and heatmaps, Esc closes. The sidebar shows the active target image; clicking it opens a gallery
+of every image in the folder of `render.target` (`targets/` by default) to pick
+another. A new one is added by dropping it anywhere on the page or choosing it in
+the file dialog (JPEG, PNG, TIFF or WebP). The × on an image in the gallery
+moves it to the system Trash after a few seconds, during which Undo keeps it;
+Finder's "Put Back" restores it later. The target saved in `config.yaml` has no ×. It is
+copied into that folder and never overwrites another image there. After each change it shows, within about a second, a downscaled preview
+of the whole wallpaper, both coverage heatmaps, the missing colour ranges and the
+summary numbers (tiles used, max uses, mean/median/95 % ΔE, best possible ΔE).
+
+The filter controls recount from `tiles.csv` how many tiles each threshold keeps
+or rejects per film, with samples of the rejected and newly kept tiles. They do
+not change the library: the preview keeps using the current index until
+`prepare` and `index` have run again.
+
+**Save to config.yaml** writes the chosen values into the config, keeping its
+comments, and runs nothing. **Save and apply** saves and then runs the steps
+the saved values need, one after the other, with progress in the page:
+`prepare` + `index` when the tile size or the set of usable tiles changes, then
+the full `render` into `output/`. Because `prepare` replaces every tile, the
+page asks first and names the reason; while `prepare` and `index` run, the
+preview pauses, and it picks up the new library by itself afterwards. A
+cancelled or failed `prepare` leaves the preview paused until the next Save and
+apply. A job can be cancelled like Ctrl-C on the command line; `extract` (new
+films) stays on the command line. The server listens on 127.0.0.1 only; `--port`,
+`--no-browser` and `--preview-width` change its defaults.
+
+### Test on a small piece first
+
+```sh
+uv run mosaic extract --max-duration 300 --force   # first 5 minutes only
+uv run mosaic prepare && uv run mosaic index
+uv run mosaic render --grid 20x12 --out output/test
+```
+
+`--grid COLSxROWS` renders a small piece of the wallpaper with exactly the real
+tile size, so the same prepared tiles serve both. Run `extract --force` without
+`--max-duration` afterwards for the whole film.
+
+### Adding a film
+
+Add it to `sources` and run the steps for it alone; the index of the other films
+is reused:
+
+```sh
+uv run mosaic extract --film "Second Film"
+uv run mosaic prepare --film "Second Film"
+uv run mosaic index
+uv run mosaic render
+```
+
+Per film, any `extract` setting can be overridden (`skip_end_s` for end credits,
+`deinterlace: true` for TV recordings), and `crop` set by hand if the black-bar
+detection gets it wrong.
+
+### Deleting a film after extracting it
+
+Only `extract` reads the film file. Every later step works from what `extract`
+wrote: `prepare` cuts the tiles from the frames in `work/frames/<film>/` and
+reads only their `frames.csv`; `index`, `render`, `coverage` and the UI use
+only the tiles. `extract` skips a film that already has `frames.csv` before it
+looks for the video, so running it for all films stays safe. The film can
+therefore be deleted once its frames are extracted.
+
+**Keep `work/frames/`.** A change of the wallpaper size, the tile size or a
+filter runs `prepare` again, which deletes `work/tiles/<film>/` and cuts the
+tiles anew from the frames. The frames are the source; the tiles are derived from them.
+
+**Leave the film in `sources`** even when its `path` no longer exists: its name
+identifies the film in the frames, the tiles and the index, and only `extract`
+uses the path.
+
+Without the film, these are gone:
+
+- Extracting again (`extract --force`): another scene threshold, more frames,
+  `skip_end_s` against the end credits, `deinterlace`, or finishing a test run
+  made with `--max-duration`. Delete a film only when its frames are final.
+- Recovering a lost `work/`. It is git-ignored and exists only on this machine,
+  so back it up, `work/frames/` at least.
+
+## The steps
+
+**1. extract** runs ffmpeg scene detection (`select='gt(scene,X)'`) on a reduced
+frame rate (`analysis_fps`) with a minimum gap between frames. If a film yields
+fewer than `min_frames`, it adds one frame every `fallback_interval_s`, skipping
+those close to a scene frame. Optional `yadif` deinterlacing. Output:
+`work/frames/<film>/` plus `frames.csv` (film, timestamp, timecode, method).
+
+**2. prepare** detects letterboxing from a sample of the frames (rows/columns dark
+in every frame), crops the picture area centrally to the tile aspect and scales it
+to the tile pixel size. It rejects tiles that are almost black or white, low in
+contrast, blurry (variance of the Laplacian) or look like credits (mostly black,
+colourless, a little bright lettering), then removes near-duplicates by
+perceptual hash, keeping the sharpest of each group. Rejected tiles are kept in
+`work/tiles/<film>/_rejected/<reason>/` so the thresholds can be tuned by eye;
+`tiles.csv` holds every measurement.
+
+**3. index** computes a 3 x 3 raster of mean Lab colours per tile (27 values) and
+stores it per film in `work/index/<film>.npz`. A film is only re-indexed when its
+`tiles.csv` changed.
+
+**4. render** maps the target image onto the grid and picks a tile per cell from a
+KD-tree of the features, visiting cells in random order so no region gets first
+pick. Repetition rules: `max_uses_per_tile` (a fixed number, default 8) and
+`min_distance_cells` between equal tiles; when the nearest candidates are used up
+the search widens to the whole library, and the rules are only relaxed if the
+grid cannot be filled otherwise. `tint` (0-0.3) shifts each tile's local colour
+towards its cell while keeping its detail. The canvas is assembled row by row in a
+memory-mapped file and written by libvips, so memory stays around 1 GB at 349 MP.
+
+| Output | |
+| --- | --- |
+| `mosaic.tif` | Full resolution, LZW, resolution in the metadata |
+| `strips/strip_NN_of_MM.tif` | Wallpaper strips: `width_mm`, `overlap_mm` (right side), `bleed_mm` (all sides, mirrored at outer edges) |
+| `preview.jpg` | Downscaled preview |
+| `proof.tif`, `proof.pdf` | A3 crop at full resolution for a test print; the PDF prints at exact size at 100 % |
+| `placement.csv` | Per cell: position in mm, strip, film, timestamp, tile file, colour error |
+| `coverage_library.jpg` | Heatmap: colour error of the *best* tile per cell, ignoring repetition rules: what the library lacks |
+| `coverage_mosaic.jpg` | Heatmap: colour error of the tile actually used |
+| `coverage_gaps.png`, `coverage.csv` | Poorly covered cells grouped into named colour ranges: what kind of footage to add |
+
+Colour error is the mean CIE76 ΔE over the 3 x 3 raster; around 10 is a good
+match, above 20 (`coverage.bad_delta_e`) clearly off.
+
+## Development
+
+```sh
+uv run pytest               # unit tests + an end-to-end run on a synthetic video
+uv run ruff check src tests
+uv run ruff format src tests
+```
+
+## Known limits
+
+- Text burnt into a picture (titles over a scene, subtitles) passes the filters;
+  only text on black is recognised. Use `skip_start_s`/`skip_end_s` for opening
+  titles and credits, or delete tiles by hand and re-run `index`.
+- The ffmpeg scene score is a frame difference: fast camera moves can count as
+  cuts, slow dissolves may not. `min_gap_s` limits the effect.
+
+## License
+
+[MIT](LICENSE)

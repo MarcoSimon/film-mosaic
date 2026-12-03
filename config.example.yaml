@@ -1,0 +1,96 @@
+# Copy to config.yaml (git-ignored) and adjust. Relative paths are resolved
+# against this file's directory. Everything not set here falls back to the
+# defaults in src/mosaic/config.py.
+
+paths:
+  work_dir: work        # frames/, tiles/, index/, render scratch
+  output_dir: output    # mosaic.tif, strips/, preview, proof, placement, coverage
+
+wallpaper:
+  width_mm: 4000
+  height_mm: 2500
+  dpi: 150              # 100 also works for a wall seen from a distance
+
+tile:
+  width_mm: 60          # nominal; sensible range 50-80
+  aspect: "16:9"        # e.g. "3:2" or "1:1"
+  # exact: column/row count is rounded and the tile stretched slightly so the
+  #        grid fills the wallpaper exactly (no cut tiles)
+  # crop:  tiles keep their nominal size, the grid is cropped centrally
+  fit: exact
+
+sources:
+  - name: My Film
+    path: ~/Videos/my-film.mp4
+    # Per-film overrides of any extract.* setting, plus:
+    # deinterlace: true         # TV recordings
+    # skip_end_s: 420           # cut the end credits
+    # crop: auto                # auto | none | [x, y, w, h] in frame pixels
+
+extract:
+  scene_threshold: 0.3      # 0-1, lower = more cuts detected
+  analysis_fps: 10          # scene detection runs on this many frames per second (speed)
+  min_gap_s: 2.0            # at least this long between two extracted frames
+  min_frames: 1500          # fewer scene frames than this -> add interval frames
+  fallback_interval_s: 4.0  # one frame every N seconds for that fallback (0 = off)
+  skip_start_s: 0           # skip opening logos
+  skip_end_s: 0             # skip end credits
+  deinterlace: false        # yadif
+  jpeg_qscale: 2            # ffmpeg JPEG quality, 2 = best
+
+prepare:
+  crop:
+    luma_threshold: 24      # rows/columns darker than this in every frame are bars
+    sample_frames: 300
+    margin_px: 2            # trimmed inside a detected bar, against soft edges
+  filters:                  # look at work/tiles/<film>/_rejected/ to tune these
+    min_mean_luma: 23       # almost black; dark films (night scenes) lose usable tiles above ~20
+    max_mean_luma: 235      # almost white
+    max_dark_fraction: 0.85
+    min_luma_std: 18        # low contrast
+    min_sharpness: 40       # variance of the Laplacian at tile size
+    text:                   # credits / title cards
+      enabled: true
+      dark_fraction: 0.7
+      max_saturation: 0.12
+      min_bright_fraction: 0.003
+      max_bright_fraction: 0.25
+  dedupe:
+    enabled: true
+    hash_size: 8
+    max_distance: 10        # pHash Hamming distance; the sharpest of a group stays
+  jpeg_quality: 95
+  keep_rejected: true       # keep rejected tiles in _rejected/<reason>/ for review
+  workers: 0                # 0 = all CPU cores
+
+index:
+  grid: 3                   # g x g Lab colour raster per tile
+
+render:
+  target: targets/target.jpg
+  max_uses_per_tile: 8      # a number | null = unlimited; lower = more variety, higher = closer colours
+                            # (a number too low to fill the grid is raised automatically)
+  min_distance_cells: 4     # same tile at least this many cells apart (Chebyshev)
+  candidates: 64            # nearest tiles tried per cell before widening the search
+  tint: 0.15                # 0-0.3: shift tile colour towards the target cell
+  seed: 42
+  tile_cache: 3000
+  tiff:
+    compression: lzw
+    predictor: horizontal
+  strips:
+    width_mm: 500
+    overlap_mm: 0           # added on the right of every strip but the last
+    bleed_mm: 0             # added on every side, filled by mirroring at the outer edges
+  preview:
+    max_width_px: 4000
+    quality: 88
+  proof:                    # full-resolution test print
+    width_mm: 420           # A3 landscape
+    height_mm: 297
+    center: [0.5, 0.5]      # where on the wallpaper, as fractions of width/height
+
+coverage:
+  bad_delta_e: 20           # cells worse than this count as poorly covered
+  alpha: 0.75
+  top_gaps: 12

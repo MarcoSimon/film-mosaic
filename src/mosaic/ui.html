@@ -1,0 +1,813 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mosaic settings</title>
+<style>
+  :root {
+    --bg: #f6f5f2; --panel: #fff; --ink: #1d1d1f; --muted: #6b6b70; --line: #e3e1dc;
+    --accent: #2f6fdb; --warn: #b4540a; --ok: #2b7a3d;
+    font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #18181a; --panel: #222225; --ink: #ececee; --muted: #9a9aa0; --line: #343438;
+            --accent: #6d9bf0; --warn: #f0a050; --ok: #6cc47f; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); }
+  .app { display: grid; grid-template-columns: 330px 1fr; min-height: 100vh; }
+  aside { background: var(--panel); border-right: 1px solid var(--line); padding: 18px 18px 90px;
+          position: sticky; top: 0; height: 100vh; overflow-y: auto; }
+  main { padding: 18px 24px 40px; min-width: 0; }
+  h1 { font-size: 17px; margin: 0 0 2px; }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted);
+       margin: 22px 0 10px; }
+  h3 { font-size: 15px; margin: 26px 0 10px; }
+  .muted { color: var(--muted); }
+  .small { font-size: 12px; }
+  .ctl { margin-bottom: 12px; }
+  .ctl label { display: flex; justify-content: space-between; align-items: baseline; gap: 8px;
+               font-weight: 500; margin-bottom: 3px; }
+  .ctl .hint { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  input[type=range] { flex: 1; accent-color: var(--accent); min-width: 0; }
+  input[type=number] { width: 84px; padding: 3px 6px; border: 1px solid var(--line);
+       border-radius: 6px; background: var(--bg); color: var(--ink); font: inherit; }
+  .check { font-weight: 400; display: inline-flex; gap: 5px; align-items: center; }
+  button { font: inherit; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line);
+           background: var(--bg); color: var(--ink); cursor: pointer; }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  button:disabled { opacity: .5; cursor: default; }
+  .savebar { position: fixed; bottom: 0; left: 0; width: 330px; padding: 12px 18px;
+             background: var(--panel); border-top: 1px solid var(--line); border-right: 1px solid var(--line); }
+  .savebar .msg { margin-top: 6px; font-size: 12px; }
+  .savebar .buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+  .savebar .buttons button { padding: 8px 11px; }
+  .confirm, .job { margin-top: 8px; font-size: 12px; }
+  .confirm ul { margin: 4px 0 8px; padding-left: 18px; }
+  .job .head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .job .head button { padding: 3px 10px; font-size: 12px; }
+  .progress { height: 6px; background: var(--bg); border: 1px solid var(--line); border-radius: 3px;
+              margin: 5px 0 3px; overflow: hidden; }
+  .progress div { height: 100%; width: 0; background: var(--accent); transition: width .3s; }
+  .job .line { font-family: ui-monospace, Menlo, monospace; font-size: 11px; color: var(--muted);
+               white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .job pre { font-size: 11px; max-height: 160px; overflow: auto; white-space: pre-wrap; margin: 4px 0 0; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px;
+           margin-bottom: 16px; }
+  .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+  .stat .v { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .stat .k { font-size: 12px; color: var(--muted); }
+  .tabs { display: flex; gap: 4px; margin-bottom: 8px; }
+  .tabs button { padding: 5px 12px; border-radius: 999px; }
+  .tabs button.on { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+  .view { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 8px;
+          position: relative; }
+  .view img { display: block; width: 100%; height: auto; border-radius: 4px; }
+  .busy { position: absolute; top: 14px; right: 14px; background: var(--ink); color: var(--bg);
+          font-size: 12px; padding: 3px 10px; border-radius: 999px; display: none; }
+  .busy.on { display: block; }
+  .error { color: var(--warn); font-weight: 500; }
+  .note { color: var(--warn); }
+  table { border-collapse: collapse; width: 100%; background: var(--panel); border: 1px solid var(--line);
+          border-radius: 10px; overflow: hidden; font-variant-numeric: tabular-nums; }
+  th, td { padding: 6px 10px; text-align: right; border-bottom: 1px solid var(--line); }
+  th:first-child, td:first-child { text-align: left; }
+  th { font-size: 12px; color: var(--muted); font-weight: 500; }
+  .up { color: var(--ok); } .down { color: var(--warn); }
+  .gaps { display: grid; gap: 6px; }
+  .gap { display: flex; align-items: center; gap: 10px; background: var(--panel);
+         border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; }
+  .swatch { width: 44px; height: 24px; border-radius: 4px; flex: none; border: 1px solid var(--line); }
+  .samples { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+  .samples figure { margin: 0; font-size: 11px; color: var(--muted); }
+  .samples img { width: 100%; display: block; border-radius: 4px; background: var(--line);
+                 aspect-ratio: 16 / 9; object-fit: cover; }
+  .samples .new { color: var(--warn); }
+  .current { width: 100%; padding: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden;
+       background: var(--bg); display: block; text-align: left; }
+  .current img { width: 100%; height: 110px; object-fit: cover; display: block; }
+  .current .row { justify-content: space-between; padding: 5px 8px; font-size: 12px; }
+  .current .row b { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; }
+  .current .row span { color: var(--accent); flex: none; }
+  .current:hover { border-color: var(--accent); }
+  .gallery { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+             padding: 12px 14px 14px; margin-bottom: 16px; }
+  .gallery[hidden] { display: none; }
+  .ghead { display: flex; align-items: baseline; gap: 10px; margin-bottom: 10px; }
+  .ghead h3 { margin: 0; }
+  .ghead .small { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .ggrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; }
+  .ggrid .item { position: relative; display: flex; min-width: 0; }
+  .ggrid .pick, .drop { padding: 0; border: 2px solid var(--line); border-radius: 8px; overflow: hidden;
+       background: var(--bg); text-align: left; display: flex; flex-direction: column; min-width: 0; }
+  .ggrid .pick { width: 100%; }
+  .ggrid .pick img { width: 100%; aspect-ratio: 16 / 10; object-fit: cover; display: block; }
+  .ggrid .pick span { font-size: 12px; padding: 4px 8px; white-space: nowrap; overflow: hidden;
+       text-overflow: ellipsis; color: var(--muted); }
+  .ggrid .pick:hover { border-color: var(--accent); }
+  .ggrid .pick.on { border-color: var(--accent); }
+  .ggrid .pick.on span { color: var(--ink); font-weight: 600; }
+  .ggrid .trash { position: absolute; top: 6px; right: 6px; width: 26px; height: 26px; padding: 0;
+       border-radius: 50%; border: none; background: rgba(0, 0, 0, .6); color: #fff; font-size: 16px;
+       line-height: 26px; text-align: center; opacity: 0; transition: opacity .15s; }
+  .ggrid .item:hover .trash, .ggrid .trash:focus-visible { opacity: 1; }
+  .ggrid .trash:hover { background: #c0392b; }
+  .ggrid .saved { position: absolute; top: 6px; right: 6px; font-size: 11px; padding: 2px 7px;
+       border-radius: 999px; background: rgba(0, 0, 0, .6); color: #fff; }
+  #trashmsg div { font-size: 12px; margin: -4px 0 10px; }
+  #trashmsg button { padding: 1px 10px; font-size: 12px; margin-left: 6px; }
+  .drop { align-items: center; justify-content: center; text-align: center; font-size: 12px;
+          color: var(--muted); border-style: dashed; cursor: pointer; min-height: 92px; padding: 8px;
+          position: relative; }
+  .drop:hover, .drop:focus-within { border-color: var(--accent); color: var(--ink); }
+  .drop input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+  .overlay { position: fixed; inset: 0; background: color-mix(in srgb, var(--accent) 18%, transparent);
+             border: 4px dashed var(--accent); display: none; align-items: center; justify-content: center;
+             font-size: 22px; font-weight: 600; color: var(--ink); z-index: 10; pointer-events: none; }
+  body.dragging .overlay { display: flex; }
+  .mm { display: grid; grid-template-columns: 1fr auto 1fr; gap: 6px; align-items: center; }
+  .mm input { width: 100%; }
+  .mm .x { color: var(--muted); }
+  #fitmsg { margin-top: 4px; }
+  #fit { padding: 4px 10px; font-size: 12px; margin-top: 6px; }
+  dialog.zoom { width: 96vw; height: 94vh; max-width: none; max-height: none; padding: 0; border: none;
+                border-radius: 10px; background: #111; color: #eee; overflow: hidden; }
+  dialog.zoom::backdrop { background: rgba(0, 0, 0, .75); }
+  .zoom .bar { display: flex; gap: 8px; align-items: center; padding: 8px 12px; font-size: 13px;
+               background: #1c1c1e; }
+  .zoom .bar .title { flex: 1; }
+  .zoom .bar button { padding: 4px 12px; background: #2c2c2e; color: #eee; border-color: #3a3a3c; }
+  .zoom .bar button.on { background: #eee; color: #111; }
+  .zoom .stage { height: calc(100% - 44px); overflow: auto; display: grid; place-items: center; }
+  .zoom .stage img { max-width: 100%; max-height: 100%; cursor: zoom-in; display: block; }
+  .zoom .stage.full { place-items: start; }
+  .zoom .stage.full img { max-width: none; max-height: none; cursor: zoom-out; }
+  code { font-size: 12px; background: var(--bg); padding: 1px 5px; border-radius: 4px; }
+</style>
+</head>
+<body>
+<dialog class="zoom" id="zoom">
+  <div class="bar"><span class="title" id="zoomtitle"></span>
+    <button type="button" data-img="preview">Mosaic</button>
+    <button type="button" data-img="coverage_library">Library coverage</button>
+    <button type="button" data-img="coverage_mosaic">Mosaic coverage</button>
+    <button type="button" id="zoomclose" aria-label="Close">Close ✕</button></div>
+  <div class="stage" id="zoomstage"><img id="zoomimg" alt=""></div>
+</dialog>
+<div class="overlay">Drop the image to use it as a target</div>
+<div class="app">
+<aside>
+  <h1>Mosaic settings</h1>
+  <div class="small muted" id="cfgpath"></div>
+
+  <h2>Wallpaper</h2>
+  <div class="ctl">
+    <label>Size (mm)</label>
+    <div class="mm"><input type="number" id="width_mm" min="100" max="20000" step="10" aria-label="Width in mm">
+      <span class="x">×</span>
+      <input type="number" id="height_mm" min="100" max="20000" step="10" aria-label="Height in mm"></div>
+    <button type="button" id="fit">Fit height to the target's format</button>
+    <div class="hint" id="fitmsg"></div>
+    <div class="hint" id="layout"></div>
+    <div class="hint note" id="sizenote"></div>
+  </div>
+
+  <h2>Matching &amp; render</h2>
+  <div class="ctl">
+    <label>Target image</label>
+    <div id="current"></div>
+    <div class="hint" id="uploadmsg"></div>
+  </div>
+  <div class="ctl">
+    <label>Max uses per tile
+      <span class="check"><input type="checkbox" id="unlimited"> unlimited</span></label>
+    <div class="row"><input type="range" id="max_uses_r" min="1" max="40" step="1">
+      <input type="number" id="max_uses" min="1" step="1"></div>
+    <div class="hint">Lower = more variety, higher = closer colours.</div>
+  </div>
+  <div class="ctl">
+    <label>Min distance (cells)</label>
+    <div class="row"><input type="range" id="min_distance_cells_r" min="0" max="15" step="1">
+      <input type="number" id="min_distance_cells" min="0" max="50" step="1"></div>
+  </div>
+  <div class="ctl">
+    <label>Candidates</label>
+    <div class="row"><input type="range" id="candidates_r" min="1" max="512" step="1">
+      <input type="number" id="candidates" min="1" max="4096" step="1"></div>
+  </div>
+  <div class="ctl">
+    <label>Tint</label>
+    <div class="row"><input type="range" id="tint_r" min="0" max="0.3" step="0.01">
+      <input type="number" id="tint" min="0" max="1" step="0.01"></div>
+    <div class="hint">Shifts each tile's colour towards its cell.</div>
+  </div>
+  <div class="ctl">
+    <label>Seed</label>
+    <div class="row"><input type="number" id="seed" min="0" step="1" style="width:110px">
+      <button id="reseed" type="button">New seed</button></div>
+  </div>
+
+  <h2>Prepare filters</h2>
+  <div class="hint small muted" style="margin:-4px 0 10px">Counts come from <code>tiles.csv</code>;
+    <b>Save and apply</b> re-runs <code>prepare</code> + <code>index</code> with them.</div>
+  <div class="ctl">
+    <label>Min mean luma</label>
+    <div class="row"><input type="range" id="min_mean_luma_r" min="0" max="80" step="1">
+      <input type="number" id="min_mean_luma" min="0" max="255" step="1"></div>
+  </div>
+  <div class="ctl">
+    <label>Max mean luma</label>
+    <div class="row"><input type="range" id="max_mean_luma_r" min="180" max="255" step="1">
+      <input type="number" id="max_mean_luma" min="0" max="255" step="1"></div>
+  </div>
+  <div class="ctl">
+    <label>Max dark fraction</label>
+    <div class="row"><input type="range" id="max_dark_fraction_r" min="0.3" max="1" step="0.01">
+      <input type="number" id="max_dark_fraction" min="0" max="1" step="0.01"></div>
+  </div>
+  <div class="ctl">
+    <label>Min luma std (contrast)</label>
+    <div class="row"><input type="range" id="min_luma_std_r" min="0" max="60" step="1">
+      <input type="number" id="min_luma_std" min="0" max="255" step="1"></div>
+  </div>
+  <div class="ctl">
+    <label>Min sharpness</label>
+    <div class="row"><input type="range" id="min_sharpness_r" min="0" max="300" step="1">
+      <input type="number" id="min_sharpness" min="0" step="1"></div>
+  </div>
+  <div class="ctl">
+    <label>Dedupe distance
+      <span class="check"><input type="checkbox" id="dedupe_enabled"> on</span></label>
+    <div class="row"><input type="range" id="dedupe_max_distance_r" min="0" max="30" step="1">
+      <input type="number" id="dedupe_max_distance" min="0" max="256" step="1"></div>
+    <div class="hint">pHash Hamming distance; the sharpest of a group stays.</div>
+  </div>
+</aside>
+
+<div class="savebar">
+  <div class="buttons">
+    <button id="save" type="button" title="Write the values into config.yaml, nothing else">Save to config.yaml</button>
+    <button class="primary" id="apply" type="button"
+      title="Save, then run what the values need: prepare + index if the tiles change, then render">Save and apply</button>
+  </div>
+  <div class="confirm" id="confirm" hidden></div>
+  <div class="job" id="job" hidden>
+    <div class="head"><span id="jobstep"></span><button type="button" id="jobcancel">Cancel</button></div>
+    <div class="progress"><div id="jobbar"></div></div>
+    <div class="line" id="jobline"></div>
+  </div>
+  <div class="msg" id="savemsg"></div>
+</div>
+
+<main>
+  <section class="gallery" id="gallery" hidden>
+    <div class="ghead"><h3>Target images</h3><span class="small muted" id="targetdir"></span>
+      <button type="button" id="gclose">Close</button></div>
+    <div id="trashmsg"></div>
+    <div class="ggrid" id="ggrid"></div>
+  </section>
+  <div id="err" class="error"></div>
+  <div id="libnote" class="note"></div>
+  <div class="stats" id="stats"></div>
+  <div class="small note" id="relaxed"></div>
+
+  <div class="tabs" id="tabs">
+    <button data-img="preview" class="on">Mosaic preview</button>
+    <button data-img="coverage_library">Library coverage</button>
+    <button data-img="coverage_mosaic">Mosaic coverage</button>
+  </div>
+  <div class="view">
+    <span class="busy" id="busy">updating …</span>
+    <img id="img" alt="" style="cursor: zoom-in">
+  </div>
+  <div class="small muted" id="imghint" style="margin-top:6px"></div>
+
+  <h3>Missing colour ranges <span class="small muted">(library, worst first: footage to look for)</span></h3>
+  <div class="gaps" id="gaps"></div>
+
+  <h3>Prepare filters <span class="small muted">(what the values on the left would keep)</span></h3>
+  <div id="filternote" class="small"></div>
+  <table id="filtertable"></table>
+  <div id="samples"></div>
+</main>
+</div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const RENDER = ["max_uses", "min_distance_cells", "candidates", "tint", "seed"];
+const FILTERS = ["min_mean_luma", "max_mean_luma", "max_dark_fraction", "min_luma_std",
+                 "min_sharpness", "dedupe_max_distance"];
+const REASONS = ["ok", "dark", "bright", "low_contrast", "blurry", "text", "duplicate"];
+let state = null, result = null, shown = "preview", target = null;
+// The running or last job, the session's reload counter, and why tiles cannot be read now.
+let job = null, generation = 0, busy = null, polling = false;
+const TRASH_DELAY_MS = 6000;
+const pending = new Map();  // name -> {timer, line} of a deletion that can still be undone
+
+function cancelTrash(name) {
+  const p = pending.get(name);
+  if (!p) return;
+  clearTimeout(p.timer);
+  p.line.remove();
+  pending.delete(name);
+}
+const UPLOAD_TYPES = ["image/jpeg", "image/png", "image/tiff", "image/webp"];
+
+function fmt(x, d = 1) { return Number(x).toFixed(d); }
+function esc(s) { return String(s).replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c])); }
+
+async function api(path, body) {
+  const res = await fetch(path, body === undefined ? {} : {
+    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+
+// Run at most one request per kind at a time; a change during a request queues one more.
+function runner(fn) {
+  let running = false, again = false, timer = null;
+  async function go() {
+    if (running) { again = true; return; }
+    running = true;
+    try { await fn(); $("err").textContent = ""; }
+    catch (e) { $("err").textContent = e.message; }
+    running = false;
+    if (again) { again = false; go(); }
+  }
+  return () => { clearTimeout(timer); timer = setTimeout(go, 200); };
+}
+
+function num(id) { return Number($(id).value); }
+function renderValues() {
+  return {
+    target,
+    max_uses_per_tile: $("unlimited").checked ? null : num("max_uses"),
+    min_distance_cells: num("min_distance_cells"),
+    candidates: num("candidates"),
+    tint: num("tint"),
+    seed: num("seed"),
+  };
+}
+function wallpaperValues() { return {width_mm: num("width_mm"), height_mm: num("height_mm")}; }
+function filterValues() {
+  const v = {dedupe_enabled: $("dedupe_enabled").checked};
+  for (const k of FILTERS) v[k] = num(k);
+  return v;
+}
+
+const updateMatch = runner(async () => {
+  if (busy) return;  // prepare/index are replacing the tiles; refreshed afterwards
+  $("busy").classList.add("on");
+  try {
+    result = await api("/api/match", {...renderValues(), wallpaper: wallpaperValues()});
+    showLayout(result.layout); showMatch();
+  }
+  finally { $("busy").classList.remove("on"); }
+});
+const updateFilters = runner(async () => {
+  if (busy) return;
+  showFilters(await api("/api/filters", filterValues()));
+});
+
+function stat(v, k) { return `<div class="stat"><div class="v">${v}</div><div class="k">${k}</div></div>`; }
+
+function showMatch() {
+  const s = result.summary;
+  const limit = s.limit === null ? "no limit"
+    : s.limit !== s.limit_requested ? `limit raised to ${s.limit}` : `limit ${s.limit}`;
+  $("stats").innerHTML =
+    stat(`${s.tiles_used}`, `tiles used of ${s.library} (${fmt(100 * s.tiles_used / s.library, 0)} %)`) +
+    stat(`${s.max_uses}×`, `max uses per tile (${limit})`) +
+    stat(fmt(s.mean), "mean ΔE") +
+    stat(fmt(s.median), "median ΔE") +
+    stat(fmt(s.p95), "95 % ΔE") +
+    stat(fmt(s.best_mean), "best possible mean ΔE") +
+    stat(`${fmt(100 * s.poor_mosaic / s.cells)} %`, `cells ΔE > ${s.bad_delta_e} (library: ${fmt(100 * s.poor_library / s.cells)} %)`);
+  const rel = Object.entries(s.relaxed).map(([k, n]) => `${k}: ${n} cells`).join(", ");
+  $("relaxed").textContent = rel ? `Rules relaxed — ${rel}` : "";
+  $("imghint").textContent = `matching ${s.seconds_match} s, preview ${s.seconds_preview} s · ` +
+    "click the image to enlarge it";
+  showImage();
+  $("gaps").innerHTML = result.gaps.length ? result.gaps.map((g) =>
+    `<div class="gap"><span class="swatch" style="background:${g.colour}"></span>
+     <span><b>${esc(g.name)}</b> — ${g.cells} cells (${fmt(100 * g.share)} %), mean ΔE ${fmt(g.mean, 0)}</span></div>`
+  ).join("") : '<div class="muted">No poorly covered cells.</div>';
+}
+
+function selectTab(name) {
+  shown = name;
+  for (const o of $("tabs").querySelectorAll("button")) o.classList.toggle("on", o.dataset.img === name);
+  showImage();
+}
+
+// The enlarged view: fits the window, a click shows it at full size to pan around.
+function showZoom() {
+  const names = {preview: "Mosaic preview", coverage_library: "Library coverage", coverage_mosaic: "Mosaic coverage"};
+  $("zoomimg").src = `/img/${shown}?v=${result.version}`;
+  $("zoomtitle").textContent = `${names[shown]} · click to zoom, ← → to switch, Esc to close`;
+  for (const b of $("zoom").querySelectorAll("button[data-img]")) b.classList.toggle("on", b.dataset.img === shown);
+}
+
+// --------------------------------------------------------------- wallpaper
+
+function showLayout(l) {
+  $("layout").innerHTML = l.lines.map(esc).join("<br>");
+  $("sizenote").innerHTML = l.needs_prepare
+    ? "This size needs tiles of another pixel size: the preview already shows it; " +
+      "<b>Save and apply</b> re-cuts them (prepare + index) before the render."
+    : "";
+}
+
+function targetAspect() {
+  const img = $("current").querySelector("img");
+  return img && img.naturalWidth ? img.naturalWidth / img.naturalHeight : null;
+}
+
+function ratio(a) {
+  for (const [w, h] of [[16, 9], [16, 10], [3, 2], [4, 3], [5, 4], [1, 1], [21, 9], [2, 1], [3, 1]]) {
+    if (Math.abs(a - w / h) < 0.015) return `${w}:${h}`;
+    if (Math.abs(a - h / w) < 0.015 && w !== h) return `${h}:${w}`;
+  }
+  return fmt(a, 2) + ":1";
+}
+
+// How much of the target the wall format cuts away, as cover() crops it.
+function showFit() {
+  const t = targetAspect(), w = num("width_mm") / num("height_mm");
+  if (!t || !w) { $("fitmsg").textContent = ""; return; }
+  const cut = 100 * (1 - Math.min(t, w) / Math.max(t, w));
+  $("fitmsg").textContent = cut < 0.5
+    ? `Target ${ratio(t)} fills the wall ${ratio(w)} without cropping.`
+    : `Target ${ratio(t)} on a ${ratio(w)} wall: ${fmt(cut / 2, 1)} % cut ${t > w ? "left and right" : "top and bottom"}.`;
+}
+
+function fitToTarget() {
+  const t = targetAspect();
+  if (!t) return;
+  set("height_mm", Math.round(num("width_mm") / t / 10) * 10);
+  showFit(); updateMatch();
+}
+
+function showImage() {
+  if (!result) return;
+  const url = `/img/${shown}?v=${result.version}`;
+  $("img").src = url;
+  if ($("zoom").open) showZoom();
+}
+
+function delta(n, o) {
+  const d = n - o;
+  return d === 0 ? "" : ` <span class="${d > 0 ? "up" : "down"} small">${d > 0 ? "+" : ""}${d}</span>`;
+}
+
+function showFilters(f) {
+  const films = f.films;
+  let head = "<tr><th>Film</th>" + REASONS.map((r) => `<th>${r === "ok" ? "usable" : r.replace("_", " ")}</th>`).join("") + "</tr>";
+  const rows = films.map((m) => `<tr><td>${esc(m.film)} <span class="muted small">${m.frames} frames</span></td>` +
+    REASONS.map((r) => { const n = m.new[r] || 0, o = m.now[r] || 0;
+      return `<td>${n}${delta(n, o)}</td>`; }).join("") + "</tr>");
+  if (films.length > 1) {
+    const tot = (key, r) => films.reduce((a, m) => a + (m[key][r] || 0), 0);
+    rows.push("<tr><td><b>All films</b></td>" + REASONS.map((r) =>
+      `<td><b>${tot("new", r)}</b>${delta(tot("new", r), tot("now", r))}</td>`).join("") + "</tr>");
+  }
+  $("filtertable").innerHTML = head + rows.join("");
+  const nr = films.reduce((a, m) => a + m.newly_rejected, 0), nk = films.reduce((a, m) => a + m.newly_kept, 0);
+  $("filternote").innerHTML = f.needs_prepare
+    ? `<p class="note">These values change ${nr} usable tiles into rejected and ${nk} rejected into usable.
+       The preview above still uses the current tiles until <b>Save and apply</b> re-runs prepare and index.</p>`
+    : '<p class="muted">Same result as the tiles prepared now; the small numbers show the change against them.</p>';
+  const figure = (s, r) => {
+    const how = s.was === "ok" ? " · newly rejected" : s.was !== r ? ` · was ${esc(s.was.replace("_", " "))}` : "";
+    return `<figure><img loading="lazy" src="${esc(s.url)}" alt="">
+     <span class="${s.was === "ok" ? "new" : ""}">${esc(s.film)} ${esc(s.timecode)}${how}</span></figure>`;
+  };
+  let html = "";
+  for (const r of REASONS.slice(1)) {
+    const list = f.samples[r] || [];
+    if (!list.length) continue;
+    html += `<h3 style="font-size:13px">Rejected: ${r.replace("_", " ")}</h3><div class="samples">` +
+      list.map((s) => figure(s, r)).join("") + "</div>";
+  }
+  if (f.newly_kept.length) {
+    html += '<h3 style="font-size:13px">Newly usable</h3><div class="samples">' +
+      f.newly_kept.map((s) => `<figure><img loading="lazy" src="${esc(s.url)}" alt="">
+        <span>${esc(s.film)} ${esc(s.timecode)} · was ${esc(s.was)}</span></figure>`).join("") + "</div>";
+  }
+  $("samples").innerHTML = html;
+}
+
+// A range and a number input that stay in step; either one triggers ``onchange``.
+function pair(id, onchange) {
+  const n = $(id), r = $(id + "_r");
+  r.addEventListener("input", () => { n.value = r.value; onchange(); });
+  n.addEventListener("input", () => { r.value = n.value; onchange(); });
+}
+function set(id, v) { $(id).value = v; if ($(id + "_r")) $(id + "_r").value = v; }
+
+async function init() {
+  state = await api("/api/state");
+  $("cfgpath").textContent = state.config;
+  set("width_mm", state.wallpaper.width_mm);
+  set("height_mm", state.wallpaper.height_mm);
+  showLayout(state.layout);
+  target = state.targets.includes(state.render.target) ? state.render.target : state.targets[0] ?? null;
+  showTargets();
+  const r = state.render;
+  $("unlimited").checked = r.max_uses_per_tile === null;
+  set("max_uses", r.max_uses_per_tile ?? 8);
+  $("max_uses").disabled = $("max_uses_r").disabled = $("unlimited").checked;
+  for (const k of ["min_distance_cells", "candidates", "tint", "seed"]) set(k, r[k]);
+  const f = state.filters;
+  for (const k of FILTERS) set(k, f[k]);
+  $("dedupe_enabled").checked = f.dedupe_enabled;
+
+  for (const k of RENDER) if (k !== "seed") pair(k, updateMatch);
+  $("seed").addEventListener("input", updateMatch);
+  setupUpload();
+  for (const k of ["width_mm", "height_mm"]) $(k).addEventListener("input", () => { showFit(); updateMatch(); });
+  $("fit").addEventListener("click", fitToTarget);
+  $("img").addEventListener("click", () => {
+    if (!result) return;
+    $("zoomstage").classList.remove("full");
+    $("zoom").showModal(); showZoom();
+  });
+  $("zoomclose").addEventListener("click", () => $("zoom").close());
+  $("zoom").addEventListener("click", (e) => { if (e.target === $("zoom")) $("zoom").close(); });
+  $("zoomimg").addEventListener("click", () => $("zoomstage").classList.toggle("full"));
+  for (const b of $("zoom").querySelectorAll("button[data-img]")) b.addEventListener("click", () => {
+    selectTab(b.dataset.img); showZoom(); });
+  $("zoom").addEventListener("keydown", (e) => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    const order = ["preview", "coverage_library", "coverage_mosaic"];
+    const i = order.indexOf(shown) + (e.key === "ArrowRight" ? 1 : order.length - 1);
+    selectTab(order[i % order.length]); showZoom();
+  });
+  $("gclose").addEventListener("click", closeGallery);
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeGallery(); });
+  $("unlimited").addEventListener("change", () => {
+    $("max_uses").disabled = $("max_uses_r").disabled = $("unlimited").checked; updateMatch(); });
+  $("reseed").addEventListener("click", () => { set("seed", Math.floor(Math.random() * 1e6)); updateMatch(); });
+  for (const k of FILTERS) pair(k, updateFilters);
+  $("dedupe_enabled").addEventListener("change", updateFilters);
+  for (const b of $("tabs").querySelectorAll("button"))
+    b.addEventListener("click", () => selectTab(b.dataset.img));
+  $("save").addEventListener("click", save);
+  $("apply").addEventListener("click", () => apply(false));
+  $("jobcancel").addEventListener("click", cancelJob);
+  generation = state.generation;
+  showJobStatus(state);
+  if (job && job.state === "running") poll();
+  if (target) updateMatch();
+  updateFilters();
+}
+
+// ------------------------------------------------------------- target picker
+
+// The sidebar shows only the active target, so it keeps its height however many
+// targets there are; choosing another one happens in a gallery in the main area.
+function fileTile(text) {
+  return `<label class="drop"><input type="file" class="file" accept="${UPLOAD_TYPES.join(",")}">${text}</label>`;
+}
+
+function bindFiles(root) {
+  for (const input of root.querySelectorAll("input.file"))
+    input.addEventListener("change", (e) => { if (e.target.files[0]) upload(e.target.files[0]); });
+}
+
+function showTargets() {
+  const names = state.targets.filter((n) => !pending.has(n));
+  const thumb = (n) => `/target/${encodeURIComponent(n)}`;
+  const cur = $("current");
+  if (target) {
+    cur.innerHTML = `<button type="button" class="current" title="Choose another target image">
+      <img alt="" src="${thumb(target)}"><span class="row"><b>${esc(target)}</b>
+      <span>${names.length > 1 ? `Change … (${names.length})` : "Add …"}</span></span></button>`;
+    cur.querySelector("button").addEventListener("click", openGallery);
+    cur.querySelector("img").addEventListener("load", showFit);  // its aspect drives the hint
+  } else {
+    cur.innerHTML = fileTile("Drop an image here<br>or click to choose");
+    bindFiles(cur);
+    $("uploadmsg").textContent = `No images in ${state.target_dir} yet: add one to start.`;
+  }
+  const grid = $("ggrid");
+  grid.innerHTML = names.map((n) => `<div class="item"><button type="button" data-name="${esc(n)}"
+      title="${esc(n)}" class="pick ${n === target ? "on" : ""}"><img loading="lazy" alt="" src="${thumb(n)}">
+      <span>${esc(n)}</span></button>${n === state.saved_target
+        ? '<span class="saved" title="The target in config.yaml cannot be deleted">saved</span>'
+        : `<button type="button" class="trash" data-trash="${esc(n)}" title="Move to the Trash"
+            aria-label="Move ${esc(n)} to the Trash">×</button>`}</div>`).join("") +
+    fileTile("Drop an image anywhere<br>or click to choose");
+  for (const b of grid.querySelectorAll("button[data-name]")) b.addEventListener("click", () => {
+    closeGallery();
+    if (b.dataset.name === target) return;
+    target = b.dataset.name; $("uploadmsg").textContent = ""; showTargets(); updateMatch(); });
+  for (const b of grid.querySelectorAll("button[data-trash]"))
+    b.addEventListener("click", () => trashLater(b.dataset.trash));
+  bindFiles(grid);
+  $("targetdir").textContent = `${names.length} in ${state.target_dir}`;
+}
+
+// The image leaves the gallery at once but only goes to the Trash after a few
+// seconds: until then Undo simply cancels it. (Restoring from the system Trash
+// is Finder's job: "Put Back".) Closing the page before that keeps the image.
+function trashLater(name) {
+  if (name === target) {  // fall back to the saved target, which cannot be deleted
+    target = state.saved_target && state.targets.includes(state.saved_target)
+      ? state.saved_target : state.targets.find((n) => n !== name && !pending.has(n)) ?? null;
+    if (target) updateMatch();
+  }
+  const line = document.createElement("div");
+  line.innerHTML = `${esc(name)} goes to the Trash in a moment.<button type="button">Undo</button>`;
+  $("trashmsg").append(line);
+  const timer = setTimeout(async () => {
+    pending.delete(name);
+    try {
+      const res = await api("/api/targets/delete", {name});
+      state.targets = res.targets;
+      line.textContent = `${name} was moved to the Trash (Finder: Put Back restores it).`;
+    } catch (e) {
+      line.innerHTML = `<span class="error">${esc(name)}: ${esc(e.message)}</span>`;
+    }
+    showTargets();
+    setTimeout(() => line.remove(), 8000);
+  }, TRASH_DELAY_MS);
+  pending.set(name, {timer, line});
+  line.querySelector("button").addEventListener("click", () => { cancelTrash(name); showTargets(); });
+  showTargets();
+}
+
+function openGallery() {
+  $("gallery").hidden = false;
+  window.scrollTo({top: 0, behavior: "smooth"});
+}
+function closeGallery() { $("gallery").hidden = true; }
+
+async function upload(file) {
+  const msg = $("uploadmsg");
+  if (!UPLOAD_TYPES.includes(file.type)) {
+    msg.innerHTML = `<span class="error">${esc(file.name)}: JPEG, PNG, TIFF or WebP only.</span>`; return;
+  }
+  msg.textContent = `Uploading ${file.name} …`;
+  try {
+    const res = await fetch("/api/targets", {method: "POST", body: file,
+      headers: {"Content-Type": file.type, "X-Filename": encodeURIComponent(file.name)}});
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    cancelTrash(data.name);  // the same image again: keep it after all
+    target = data.name;
+    state.targets = data.targets;
+    showTargets();
+    msg.textContent = `Added ${data.name} (${data.size[0]} × ${data.size[1]} px).`;
+    closeGallery();
+    updateMatch();
+  } catch (e) { msg.innerHTML = `<span class="error">${esc(e.message)}</span>`; }
+}
+
+// Dropping a file anywhere in the window uploads it instead of opening it in the tab.
+function setupUpload() {
+  let depth = 0;
+  const hasFile = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
+  window.addEventListener("dragenter", (e) => {
+    if (!hasFile(e)) return; depth++; document.body.classList.add("dragging"); });
+  window.addEventListener("dragleave", (e) => {
+    if (!hasFile(e)) return; if (--depth <= 0) { depth = 0; document.body.classList.remove("dragging"); } });
+  window.addEventListener("dragover", (e) => { if (hasFile(e)) e.preventDefault(); });
+  window.addEventListener("drop", (e) => {
+    if (!hasFile(e)) return;
+    e.preventDefault(); depth = 0; document.body.classList.remove("dragging");
+    const file = e.dataTransfer.files[0];
+    if (file) upload(file);
+  });
+}
+
+async function save() {
+  $("save").disabled = true;
+  try {
+    const res = await api("/api/save", {render: renderValues(), filters: filterValues(),
+                                        wallpaper: wallpaperValues()});
+    state.saved_target = target;
+    showTargets();
+    const next = res.needs_prepare || res.needs_prepare_size
+      ? "<b>Save and apply</b> re-cuts the tiles (prepare + index), then renders."
+      : "<b>Save and apply</b> renders them.";
+    $("savemsg").innerHTML = res.changed.length
+      ? `<span class="up">Saved ${res.changed.length} value(s).</span> ${next}`
+      : `Nothing changed. ${next}`;
+  } catch (e) { $("savemsg").innerHTML = `<span class="error">${esc(e.message)}</span>`; }
+  $("save").disabled = !!(job && job.state === "running");
+}
+
+// ------------------------------------------------------------ save and apply
+
+// Saves and starts the job. A job with prepare first comes back as a question,
+// because prepare replaces every tile; nothing is saved until it is confirmed.
+async function apply(confirm) {
+  $("confirm").hidden = true;
+  $("apply").disabled = $("save").disabled = true;
+  try {
+    const res = await api("/api/apply", {render: renderValues(), filters: filterValues(),
+                                         wallpaper: wallpaperValues(), confirm});
+    if (res.confirm) { askConfirm(res); return; }
+    state.saved_target = target;
+    showTargets();
+    $("savemsg").textContent = res.saved.changed.length ? `Saved ${res.saved.changed.length} value(s).` : "";
+    job = res.job;
+    showJob();
+    poll();
+  } catch (e) {
+    $("savemsg").innerHTML = `<span class="error">${esc(e.message)}</span>`;
+    showJob();
+  }
+}
+
+function askConfirm(res) {
+  const box = $("confirm");
+  box.innerHTML = `<b>Re-cut every tile?</b> Save and apply would run ${res.confirm.join(" → ")}, because
+    <ul>${res.reasons.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>
+    prepare replaces all tiles in <code>work/tiles/</code>; the preview pauses until index has finished.
+    <div class="buttons" style="margin-top:8px"><button class="primary" type="button" data-go>Save and run</button>
+    <button type="button" data-no>Cancel</button></div>`;
+  box.hidden = false;
+  box.querySelector("[data-go]").addEventListener("click", () => apply(true));
+  box.querySelector("[data-no]").addEventListener("click", () => { box.hidden = true; showJob(); });
+}
+
+async function cancelJob() {
+  $("jobcancel").disabled = true;
+  try { showJobStatus(await api("/api/job/cancel", {})); }
+  catch (e) { $("savemsg").innerHTML = `<span class="error">${esc(e.message)}</span>`; }
+}
+
+// Asks for the job's state while it runs; picks up a reloaded library on the way.
+async function poll() {
+  if (polling) return;
+  polling = true;
+  try {
+    while (true) {
+      await new Promise((r) => setTimeout(r, 700));
+      let st;
+      try { st = await api("/api/job"); } catch (e) { continue; }
+      showJobStatus(st);
+      if (!job || job.state !== "running") break;
+    }
+  } finally { polling = false; }
+}
+
+function showJobStatus(st) {
+  job = st.job;
+  const wasBusy = busy;
+  busy = st.busy;
+  $("libnote").textContent = busy ? `Preview paused: ${busy}.` : "";
+  const reloaded = st.generation !== generation;
+  generation = st.generation;
+  if (reloaded) refreshLibrary();
+  else if (wasBusy && !busy) { updateMatch(); updateFilters(); }
+  showJob(st.output_dir);
+}
+
+// After prepare + index the session holds a new library: new tile size and count.
+async function refreshLibrary() {
+  const fresh = await api("/api/state");
+  Object.assign(state, {library: fresh.library, tile_px: fresh.tile_px});
+  updateMatch(); updateFilters();
+}
+
+function showJob(outputDir) {
+  const running = !!(job && job.state === "running");
+  $("save").disabled = $("apply").disabled = running;
+  $("jobcancel").disabled = !running;
+  $("jobcancel").hidden = !running;
+  if (!job) { $("job").hidden = true; return; }
+  $("job").hidden = false;
+  const n = job.steps.length, pct = job.percent ?? 0;
+  if (running) {
+    const bar = job.bar ? ` · ${esc(job.bar)}` : "";
+    $("jobstep").innerHTML = `<b>${job.step + 1}/${n} ${esc(job.name)}</b>${bar}` +
+      (job.percent !== null ? ` ${pct} %` : "") + ` <span class="muted">${job.seconds} s</span>`;
+    // Each step gets an equal share of the bar; good enough to see it move.
+    $("jobbar").style.width = `${100 * (job.step + pct / 100) / n}%`;
+    $("jobline").textContent = job.line;
+    return;
+  }
+  $("jobbar").style.width = job.state === "done" ? "100%" : $("jobbar").style.width;
+  $("jobline").textContent = "";
+  if (job.state === "done") {
+    $("jobstep").innerHTML = `<span class="up"><b>Done</b></span> ${job.steps.join(" → ")} in ${job.seconds} s` +
+      (outputDir ? `<br><span class="muted">Written to <code>${esc(outputDir)}</code></span>` : "");
+  } else if (job.state === "cancelled") {
+    $("jobstep").innerHTML = `<span class="note"><b>Cancelled</b> during ${esc(job.name)}</span>`;
+  } else {
+    $("jobstep").innerHTML = `<span class="error">${esc(job.error)}</span>` +
+      (job.log.length ? `<details><summary>Output</summary><pre>${esc(job.log.join("\n"))}</pre></details>` : "");
+  }
+}
+
+init().catch((e) => { $("err").textContent = e.message; });
+</script>
+</body>
+</html>

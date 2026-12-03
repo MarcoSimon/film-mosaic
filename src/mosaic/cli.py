@@ -1,0 +1,185 @@
+"""Command line: one sub-command per pipeline step, all sharing one YAML config."""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+import time
+from pathlib import Path
+
+from .config import Config, describe_layout
+
+
+def _grid(text: str) -> tuple[int, int]:
+    m = re.fullmatch(r"(\d+)x(\d+)", text)
+    if not m:
+        raise argparse.ArgumentTypeError("grid must look like 20x12 (columns x rows)")
+    return int(m.group(1)), int(m.group(2))
+
+
+def _target(cfg: Config, override: str | None) -> Path:
+    value = override or cfg["render"]["target"]
+    if not value:
+        raise SystemExit("no target image: set render.target in the config or pass --target")
+    path = cfg.resolve(value)
+    if not path.exists():
+        raise SystemExit(f"target image not found: {path}")
+    return path
+
+
+def cmd_info(cfg: Config, args: argparse.Namespace) -> None:
+    layout = cfg.layout(args.grid)
+    print(describe_layout(layout))
+    from .prepare import tile_summary
+
+    tile_summary(cfg, layout)
+
+
+def cmd_extract(cfg: Config, args: argparse.Namespace) -> None:
+    from .extract import extract_source
+
+    for src in cfg.sources(args.film):
+        extract_source(cfg, src, args.max_duration, args.force)
+
+
+def cmd_prepare(cfg: Config, args: argparse.Namespace) -> None:
+    from .prepare import prepare_source, tile_summary
+
+    layout = cfg.layout()
+    print(describe_layout(layout))
+    for src in cfg.sources(args.film):
+        prepare_source(cfg, src, layout)
+    tile_summary(cfg, layout)
+
+
+def cmd_index(cfg: Config, args: argparse.Namespace) -> None:
+    from .index import build_source
+
+    total = sum(build_source(cfg, src, args.force) for src in cfg.sources(args.film))
+    print(f"index holds {total} tiles")
+
+
+def _match(cfg: Config, args: argparse.Namespace):
+    from .index import load_index
+    from .matching import assign, describe, load_target
+
+    layout = cfg.layout(args.grid)
+    print(describe_layout(layout))
+    index = load_index(cfg, (layout.tile_w_px, layout.tile_h_px))
+    target = load_target(_target(cfg, args.target), layout, index.grid)
+    r = cfg["render"]
+    a = assign(
+        target,
+        index,
+        r["max_uses_per_tile"],
+        int(r["min_distance_cells"]),
+        int(r["candidates"]),
+        int(r["seed"]),
+    )
+    print(f"library        {len(index)} tiles")
+    print(describe(a, len(index)))
+    return layout, index, target, a
+
+
+def _out_dir(cfg: Config, args: argparse.Namespace) -> Path:
+    return cfg.resolve(args.out) if args.out else cfg.output_dir
+
+
+def cmd_coverage(cfg: Config, args: argparse.Namespace) -> None:
+    from .coverage import analyse
+
+    layout, _, target, a = _match(cfg, args)
+    analyse(target, layout, a, cfg["coverage"], _out_dir(cfg, args))
+
+
+def cmd_render(cfg: Config, args: argparse.Namespace) -> None:
+    from .coverage import analyse
+    from .render import render
+
+    layout, index, target, a = _match(cfg, args)
+    out = _out_dir(cfg, args)
+    render(cfg, layout, target, index, a, out, keep_raw=args.keep_raw)
+    if not args.no_coverage:
+        analyse(target, layout, a, cfg["coverage"], out)
+
+
+def cmd_ui(cfg: Config, args: argparse.Namespace) -> None:
+    from .ui import serve
+
+    serve(Path(args.config), args.port, not args.no_browser, args.preview_width)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="mosaic", description=__doc__)
+    p.add_argument(
+        "-c", "--config", default="config.yaml", help="YAML config (default: %(default)s)"
+    )
+    sub = p.add_subparsers(dest="command", required=True)
+
+    def film_arg(sp: argparse.ArgumentParser) -> None:
+        sp.add_argument(
+            "--film", action="append", help="only this source (name or slug), repeatable"
+        )
+
+    def match_args(sp: argparse.ArgumentParser) -> None:
+        sp.add_argument("--target", help="target image (overrides render.target)")
+        sp.add_argument(
+            "--grid", type=_grid, help="test grid COLSxROWS instead of the full wallpaper"
+        )
+        sp.add_argument("--out", help="output directory (overrides paths.output_dir)")
+
+    sp = sub.add_parser("info", help="show the derived grid and tile counts")
+    sp.add_argument("--grid", type=_grid)
+    sp.set_defaults(func=cmd_info)
+
+    sp = sub.add_parser("extract", help="step 1: extract frames with ffmpeg")
+    film_arg(sp)
+    sp.add_argument("--max-duration", type=float, help="only the first N seconds (for tests)")
+    sp.add_argument(
+        "--force", action="store_true", help="re-extract films that already have frames"
+    )
+    sp.set_defaults(func=cmd_extract)
+
+    sp = sub.add_parser("prepare", help="step 2: crop, filter and dedupe tiles")
+    film_arg(sp)
+    sp.set_defaults(func=cmd_prepare)
+
+    sp = sub.add_parser("index", help="step 3: build the colour index (incremental)")
+    film_arg(sp)
+    sp.add_argument("--force", action="store_true", help="rebuild even if up to date")
+    sp.set_defaults(func=cmd_index)
+
+    sp = sub.add_parser("coverage", help="heatmap of colours the library cannot match")
+    match_args(sp)
+    sp.set_defaults(func=cmd_coverage)
+
+    sp = sub.add_parser("render", help="step 4: render the mosaic and all outputs")
+    match_args(sp)
+    sp.add_argument("--keep-raw", action="store_true", help="keep the raw canvas in the work dir")
+    sp.add_argument("--no-coverage", action="store_true", help="skip the coverage analysis")
+    sp.set_defaults(func=cmd_render)
+
+    sp = sub.add_parser("ui", help="local web page to tune the settings with a live preview")
+    sp.add_argument("--port", type=int, default=8765, help="(default: %(default)s, 0 = any)")
+    sp.add_argument("--no-browser", action="store_true", help="do not open the browser")
+    sp.add_argument(
+        "--preview-width", type=int, default=2400, help="preview width in px (default: %(default)s)"
+    )
+    sp.set_defaults(func=cmd_ui)
+    return p
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = build_parser().parse_args(argv)
+    cfg_path = Path(args.config)
+    if not cfg_path.exists():
+        sys.exit(f"config not found: {cfg_path} (copy config.example.yaml to config.yaml)")
+    cfg = Config.load(cfg_path)
+    t0 = time.monotonic()
+    args.func(cfg, args)
+    print(f"done in {time.monotonic() - t0:.0f}s")
+
+
+if __name__ == "__main__":
+    main()

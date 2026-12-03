@@ -1,0 +1,787 @@
+"""``mosaic ui``: a local web page to tune the matching and filter settings.
+
+A deliberately small stack: the standard library's HTTP server, one static HTML
+page with plain JavaScript, and a JSON API. The index, the target and the tile
+thumbnails stay in memory, so a change of a setting re-runs only ``assign`` and
+the preview, which takes about a second for the full grid.
+
+The server binds to 127.0.0.1 only. Because it can write ``config.yaml``, it also
+refuses requests whose ``Host`` is not the loopback address (DNS rebinding) and
+POSTs that are not ``application/json`` (a cross-site form or ``text/plain``
+fetch cannot send that without a CORS preflight, which is never answered).
+
+**Save and apply** runs ``prepare`` + ``index`` (when the saved change needs
+them) and ``render`` as subprocesses through ``jobs.JobRunner``. While
+``prepare`` or ``index`` runs, the tiles on disk and the index in memory do not
+match, so everything that reads tiles answers 409 until the session has reloaded.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import re
+import threading
+import time
+import webbrowser
+from collections import Counter
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib.resources import files
+from pathlib import Path
+from typing import Any
+from urllib.parse import unquote, urlsplit
+
+import numpy as np
+from PIL import Image
+from send2trash import send2trash
+
+from . import coverage
+from .config import Config, Layout, compute_layout, save_values
+from .imaging import lab_to_rgb
+from .index import index_path, load_index
+from .jobs import JobBusy, JobRunner
+from .matching import Assignment, Target, assign, load_target
+from .prepare import TILES_CSV, read_tiles, reject_reasons, row_metrics, tile_file
+from .preview import Thumbnails, render_preview, thumb_size
+
+IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp"}
+SAMPLES_PER_REASON = 8
+MAX_BODY = 64 * 1024
+MAX_UPLOAD = 200 * 1024 * 1024
+MAX_UPLOAD_PIXELS = 400_000_000  # Pillow's own bomb check is off (imaging.py)
+# Upload content types and the suffix a saved target gets; Pillow's format must match.
+UPLOAD_TYPES = {
+    "image/jpeg": ("JPEG", ".jpg"),
+    "image/png": ("PNG", ".png"),
+    "image/tiff": ("TIFF", ".tif"),
+    "image/webp": ("WEBP", ".webp"),
+}
+TARGET_THUMB_WIDTH = 320
+MAX_CELLS = 50_000  # a preview and a match within seconds; the real wall has ~5000
+
+# The settings the page can change: name -> (config key, parser).
+RENDER_KEYS = {
+    "max_uses_per_tile": "render.max_uses_per_tile",
+    "min_distance_cells": "render.min_distance_cells",
+    "candidates": "render.candidates",
+    "tint": "render.tint",
+    "seed": "render.seed",
+    "target": "render.target",
+}
+FILTER_KEYS = {
+    "min_mean_luma": "prepare.filters.min_mean_luma",
+    "max_mean_luma": "prepare.filters.max_mean_luma",
+    "max_dark_fraction": "prepare.filters.max_dark_fraction",
+    "min_luma_std": "prepare.filters.min_luma_std",
+    "min_sharpness": "prepare.filters.min_sharpness",
+    "dedupe_enabled": "prepare.dedupe.enabled",
+    "dedupe_max_distance": "prepare.dedupe.max_distance",
+}
+
+
+class Conflict(Exception):
+    """A request that cannot be served right now (HTTP 409)."""
+
+
+def _int(v: Any, lo: int, hi: int, name: str) -> int:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v != int(v):
+        raise ValueError(f"{name} must be a whole number")
+    if not lo <= v <= hi:
+        raise ValueError(f"{name} must be between {lo} and {hi}")
+    return int(v)
+
+
+def _float(v: Any, lo: float, hi: float, name: str) -> int | float:
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise ValueError(f"{name} must be a number")
+    if not lo <= v <= hi:
+        raise ValueError(f"{name} must be between {lo:g} and {hi:g}")
+    return v  # an int stays an int, so config.yaml gets "23", not "23.0"
+
+
+def _bool(v: Any, name: str) -> bool:
+    if not isinstance(v, bool):
+        raise ValueError(f"{name} must be true or false")
+    return v
+
+
+def _jpeg(img: Image.Image, quality: int = 85) -> bytes:
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=quality)
+    return buf.getvalue()
+
+
+def _hex(rgb: np.ndarray) -> str:
+    return "#" + "".join(f"{int(v):02x}" for v in rgb)
+
+
+class Session:
+    """Everything the page works on, loaded once and shared by all requests."""
+
+    def __init__(self, config_path: Path, preview_width: int = 2400, heatmap_width: int = 1200):
+        self.config_path = config_path.resolve()
+        self.preview_width = preview_width
+        self.heatmap_width = heatmap_width
+        self.lock = threading.Lock()
+        self.images: dict[str, bytes] = {}
+        self.version = 0
+        self._target_thumbs: dict[tuple[str, float], bytes] = {}
+        self._load()
+        # Pipeline steps started by Save and apply, and what they left behind:
+        # ``broken`` says why the tiles on disk no longer match the loaded index.
+        self.jobs = JobRunner(self.config_path, self._after_step)
+        self._apply_lock = threading.Lock()
+        self.broken: str | None = None
+        self.generation = 0  # counts reloads, so the page knows to refresh
+        self._index_stamp = self.index_stamp()
+
+    def _load(self) -> None:
+        """Config, index and tiles.csv from disk, with empty caches."""
+        self.cfg = Config.load(self.config_path)
+        # The layout the tiles were prepared for. The page may try another wallpaper
+        # size: matching and the preview only need the tiles' colours and aspect,
+        # so that works live; only the full render needs tiles at the new pixel size.
+        self.layout = self.cfg.layout()
+        self.index = load_index(self.cfg, (self.layout.tile_w_px, self.layout.tile_h_px))
+        self._thumbs: dict[tuple[int, int], Thumbnails] = {}
+        self._targets: dict[tuple[tuple[str, int], Layout], Target] = {}
+        self._last: tuple[tuple, Assignment] | None = None
+        # tiles.csv of every prepared film: rows, their metrics, and the tiles folder
+        self.films: dict[str, tuple[list[dict[str, str]], list[dict[str, Any]], Path]] = {}
+        for src in self.cfg.sources():
+            if (self.cfg.tiles_dir(src.slug) / TILES_CSV).exists():
+                rows, _ = read_tiles(self.cfg, src.slug)
+                self.films[src.slug] = (
+                    rows,
+                    [row_metrics(r) for r in rows],
+                    self.cfg.tiles_dir(src.slug),
+                )
+
+    def reload(self) -> None:
+        """Load the library again after ``prepare``/``index`` changed it."""
+        with self.lock:
+            try:
+                self._load()
+            except SystemExit as exc:  # load_index's way to say what is wrong
+                self.broken = f"the library could not be loaded: {exc}"
+                raise RuntimeError(self.broken) from exc
+            self.broken = None
+            self.generation += 1
+            self._index_stamp = self.index_stamp()
+
+    def index_stamp(self) -> tuple[tuple[str, int], ...]:
+        """The modification times of the index files, to tell whether ``index`` wrote any."""
+        stamps = []
+        for src in self.cfg.sources():
+            p = index_path(self.cfg, src.slug)
+            stamps.append((src.slug, p.stat().st_mtime_ns if p.exists() else 0))
+        return tuple(stamps)
+
+    # ------------------------------------------------------------------ targets
+
+    @property
+    def target_dir(self) -> Path:
+        current = self.cfg["render"]["target"]
+        return self.cfg.resolve(current).parent if current else self.cfg.base_dir / "targets"
+
+    def target_choices(self) -> dict[str, Path]:
+        d = self.target_dir
+        if not d.is_dir():
+            return {}
+        return {
+            p.name: p
+            for p in sorted(d.iterdir())
+            if p.suffix.lower() in IMAGE_SUFFIXES and p.is_file()
+        }
+
+    def target_thumb(self, name: str) -> bytes:
+        """A small JPEG of a target image for the picker, cached per file version."""
+        path = self.target_choices().get(name)
+        if path is None:
+            raise FileNotFoundError(name)
+        key = (name, path.stat().st_mtime)
+        data = self._target_thumbs.get(key)
+        if data is None:
+            with Image.open(path) as im:
+                im.draft("RGB", (TARGET_THUMB_WIDTH, TARGET_THUMB_WIDTH))
+                im = im.convert("RGB")
+                im.thumbnail((TARGET_THUMB_WIDTH, TARGET_THUMB_WIDTH * 2))
+            data = self._target_thumbs[key] = _jpeg(im, 80)
+        return data
+
+    def upload_target(self, data: bytes, ctype: str, filename: str) -> dict[str, Any]:
+        """Store an uploaded image next to the other targets and return its name.
+
+        The file is checked by decoding it, named after a cleaned-up version of
+        the browser's file name, and never overwrites another target: the same
+        bytes again reuse the existing file, different bytes get a numbered name.
+        """
+        if ctype not in UPLOAD_TYPES:
+            raise ValueError("only JPEG, PNG, TIFF or WebP images can be uploaded")
+        try:
+            with Image.open(io.BytesIO(data)) as im:
+                fmt, (w, h) = im.format, im.size
+                if w * h > MAX_UPLOAD_PIXELS:
+                    raise ValueError(f"image too large ({w} x {h} px)")
+                im.load()
+        except ValueError:
+            raise
+        except Exception as exc:  # anything Pillow cannot decode
+            raise ValueError("not a readable image") from exc
+        expected, suffix = UPLOAD_TYPES[ctype]
+        if fmt != expected:
+            raise ValueError(f"file content is {fmt}, not {expected}")
+        if min(w, h) < 16:
+            raise ValueError(f"image too small ({w} x {h} px)")
+
+        stem = re.sub(r"[^A-Za-z0-9._-]+", "-", Path(filename).stem).strip("-._") or "target"
+        d = self.target_dir
+        d.mkdir(parents=True, exist_ok=True)
+        digest = hashlib.sha256(data).digest()
+        for n in range(1, 1000):
+            path = d / (f"{stem[:80]}{suffix}" if n == 1 else f"{stem[:80]}-{n}{suffix}")
+            if not path.exists():
+                tmp = path.with_name(path.name + ".part")
+                tmp.write_bytes(data)
+                tmp.replace(path)
+                break
+            if path.is_file() and hashlib.sha256(path.read_bytes()).digest() == digest:
+                break  # uploaded before
+        else:
+            raise ValueError("too many targets with that name")
+        return {"name": path.name, "targets": list(self.target_choices()),
+                "size": [w, h]}  # fmt: skip
+
+    def _config_value(self, path: Path) -> str:
+        """A target path as the config should hold it: relative to the config if inside."""
+        try:
+            return str(path.relative_to(self.cfg.base_dir))
+        except ValueError:
+            return str(path)
+
+    def _target_key(self, name: str) -> tuple[str, int]:
+        """Name plus modification time: a file deleted and replaced under the same
+        name must not be answered from the caches of the old one."""
+        path = self.target_choices().get(name)
+        if path is None:
+            raise ValueError(f"unknown target image {name!r}")
+        return (name, path.stat().st_mtime_ns)
+
+    def target(self, name: str, layout: Layout) -> Target:
+        key = (self._target_key(name), layout)
+        if key not in self._targets:
+            if len(self._targets) >= 8:  # each holds the full-resolution target image
+                self._targets.pop(next(iter(self._targets)))
+            self._targets[key] = load_target(self.target_dir / name, layout, self.index.grid)
+        return self._targets[key]
+
+    def thumbs(self, layout: Layout) -> Thumbnails:
+        size = thumb_size(layout, self.preview_width)
+        if size not in self._thumbs:
+            if len(self._thumbs) >= 3:
+                self._thumbs.pop(next(iter(self._thumbs)))
+            self._thumbs[size] = Thumbnails(self.index, size)
+        return self._thumbs[size]
+
+    # ---------------------------------------------------------------- wallpaper
+
+    def parse_wallpaper(self, body: dict[str, Any] | None) -> dict[str, Any]:
+        """The wallpaper size of a request; without one, the config's."""
+        if body is None:
+            w = self.cfg["wallpaper"]
+            return {"width_mm": w["width_mm"], "height_mm": w["height_mm"]}
+        return {
+            "width_mm": _float(body.get("width_mm"), 100, 20_000, "wallpaper width"),
+            "height_mm": _float(body.get("height_mm"), 100, 20_000, "wallpaper height"),
+        }
+
+    def layout_for(self, wallpaper: dict[str, Any]) -> Layout:
+        """The grid for another wallpaper size, with every other setting from the config."""
+        w, t = self.cfg["wallpaper"], self.cfg["tile"]
+        layout = compute_layout(
+            float(wallpaper["width_mm"]),
+            float(wallpaper["height_mm"]),
+            float(w["dpi"]),
+            float(t["width_mm"]),
+            self.cfg.aspect,
+            t.get("fit", "exact"),
+        )
+        if layout.cells > MAX_CELLS:
+            raise ValueError(f"{layout.cells} cells is more than the page can preview")
+        return layout
+
+    def describe(self, layout: Layout) -> dict[str, Any]:
+        L = layout
+        return {
+            "lines": [
+                f"{L.cols} × {L.rows} = {L.cells} cells, tiles {L.tile_w_px} × {L.tile_h_px} px",
+                f"{L.width_mm:.0f} × {L.height_mm:.0f} mm at {L.dpi:g} dpi ({L.megapixels:.0f} MP)",
+            ],
+            "cells": L.cells,
+            # Tiles are cut for one pixel size; another one needs prepare + index.
+            "needs_prepare": (L.tile_w_px, L.tile_h_px) != tuple(self.index.tile_size),
+        }
+
+    @property
+    def saved_target(self) -> str | None:
+        """The target ``config.yaml`` names, if it lies in the target folder."""
+        value = self.cfg["render"]["target"]
+        if not value:
+            return None
+        path = self.cfg.resolve(value)
+        return path.name if path.parent == self.target_dir else None
+
+    def delete_target(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Move a target image to the system trash, from where Finder can restore it.
+
+        The one ``config.yaml`` names is refused: ``mosaic render`` would fail.
+        """
+        name = body.get("name")
+        path = self.target_choices().get(name) if isinstance(name, str) else None
+        if path is None:
+            raise ValueError(f"unknown target image {name!r}")
+        if name == self.saved_target:
+            raise ValueError(f"{name} is the target in config.yaml; save another one first")
+        with self.lock:
+            send2trash(path)
+            self._targets = {k: v for k, v in self._targets.items() if k[0] != name}
+            self._target_thumbs = {k: v for k, v in self._target_thumbs.items() if k[0] != name}
+        return {"targets": list(self.target_choices())}
+
+    # -------------------------------------------------------------------- state
+
+    def state(self) -> dict[str, Any]:
+        r, p = self.cfg["render"], self.cfg["prepare"]
+        L = self.layout_for(self.parse_wallpaper(None))
+        current = self.cfg.resolve(r["target"]).name if r["target"] else None
+        return {
+            "config": str(self.config_path),
+            "layout": self.describe(L),
+            "wallpaper": {"width_mm": L.width_mm, "height_mm": L.height_mm},
+            "tile_px": list(self.index.tile_size),
+            "library": len(self.index),
+            "cells": L.cells,
+            "targets": list(self.target_choices()),
+            "target_dir": str(self.target_dir),
+            "saved_target": self.saved_target,
+            "render": {
+                "max_uses_per_tile": r["max_uses_per_tile"] or None,
+                "min_distance_cells": r["min_distance_cells"],
+                "candidates": r["candidates"],
+                "tint": r["tint"],
+                "seed": r["seed"],
+                "target": current,
+            },
+            "filters": {
+                **{k: p["filters"][k] for k in list(FILTER_KEYS)[:5]},
+                "dedupe_enabled": p["dedupe"]["enabled"],
+                "dedupe_max_distance": p["dedupe"]["max_distance"],
+            },
+            "bad_delta_e": self.cfg["coverage"]["bad_delta_e"],
+            **self.job_status(),
+        }
+
+    # ---------------------------------------------------------------- matching
+
+    def parse_render(self, body: dict[str, Any]) -> dict[str, Any]:
+        mu = body.get("max_uses_per_tile")
+        return {
+            "max_uses_per_tile": None if mu is None else _int(mu, 1, 10_000, "max uses"),
+            "min_distance_cells": _int(body.get("min_distance_cells"), 0, 50, "min distance"),
+            "candidates": _int(body.get("candidates"), 1, 4096, "candidates"),
+            "tint": _float(body.get("tint"), 0.0, 1.0, "tint"),
+            "seed": _int(body.get("seed"), 0, 2**31 - 1, "seed"),
+            "target": str(body.get("target")),
+        }
+
+    def match(self, body: dict[str, Any]) -> dict[str, Any]:
+        s = self.parse_render(body)
+        layout = self.layout_for(self.parse_wallpaper(body.get("wallpaper")))
+        with self.lock:
+            target = self.target(s["target"], layout)
+            t0 = time.monotonic()
+            key = (self._target_key(s["target"]), layout, s["max_uses_per_tile"],
+                   s["min_distance_cells"], s["candidates"], s["seed"])  # fmt: skip
+            if self._last and self._last[0] == key:
+                a = self._last[1]
+            else:
+                a = assign(
+                    target,
+                    self.index,
+                    s["max_uses_per_tile"],
+                    s["min_distance_cells"],
+                    s["candidates"],
+                    s["seed"],
+                )
+                self._last = (key, a)
+            t1 = time.monotonic()
+            preview = render_preview(layout, target, a, self.thumbs(layout), s["tint"])
+            t2 = time.monotonic()
+
+            ccfg = self.cfg["coverage"]
+            bad = float(ccfg["bad_delta_e"])
+            vmax, alpha = bad * 1.5, float(ccfg["alpha"])
+            self.version += 1
+            self.images = {
+                "preview": _jpeg(preview),
+                "coverage_library": _jpeg(
+                    coverage.heatmap(
+                        target, layout, a.best_delta, vmax, alpha, self.heatmap_width
+                    )  # fmt: skip
+                ),
+                "coverage_mosaic": _jpeg(
+                    coverage.heatmap(
+                        target, layout, a.delta, vmax, alpha, self.heatmap_width
+                    )  # fmt: skip
+                ),
+            }
+            groups = coverage.gaps(target, a.best_delta, bad)[: int(ccfg["top_gaps"])]
+            uses = a.uses()
+            total = a.delta.size
+            return {
+                "version": self.version,
+                "layout": self.describe(layout),
+                "summary": {
+                    "library": len(self.index),
+                    "tiles_used": int((uses > 0).sum()),
+                    "max_uses": int(uses.max()),
+                    "limit_requested": s["max_uses_per_tile"],
+                    "limit": a.max_uses,
+                    "mean": float(a.delta.mean()),
+                    "median": float(np.median(a.delta)),
+                    "p95": float(np.percentile(a.delta, 95)),
+                    "best_mean": float(a.best_delta.mean()),
+                    "bad_delta_e": bad,
+                    "poor_library": int((a.best_delta > bad).sum()),
+                    "poor_mosaic": int((a.delta > bad).sum()),
+                    "cells": total,
+                    "relaxed": a.relaxed,
+                    "seconds_match": round(t1 - t0, 2),
+                    "seconds_preview": round(t2 - t1, 2),
+                },
+                "gaps": [
+                    {
+                        "name": n,
+                        "cells": c,
+                        "share": c / total,
+                        "mean": m,
+                        "colour": _hex(lab_to_rgb(lab)),
+                    }  # fmt: skip
+                    for n, c, m, lab in groups
+                ],
+            }
+
+    # ----------------------------------------------------------------- filters
+
+    def parse_filters(self, body: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "min_mean_luma": _float(body.get("min_mean_luma"), 0, 255, "min mean luma"),
+            "max_mean_luma": _float(body.get("max_mean_luma"), 0, 255, "max mean luma"),
+            "max_dark_fraction": _float(body.get("max_dark_fraction"), 0, 1, "max dark fraction"),
+            "min_luma_std": _float(body.get("min_luma_std"), 0, 255, "min luma std"),
+            "min_sharpness": _float(body.get("min_sharpness"), 0, 1e6, "min sharpness"),
+            "dedupe_enabled": _bool(body.get("dedupe_enabled"), "dedupe"),
+            "dedupe_max_distance": _int(body.get("dedupe_max_distance"), 0, 256, "dedupe distance"),
+        }
+
+    def filters(self, body: dict[str, Any]) -> dict[str, Any]:
+        f = self.parse_filters(body)
+        p = self.cfg["prepare"]
+        pcfg = {
+            "filters": {**p["filters"], **{k: f[k] for k in list(FILTER_KEYS)[:5]}},
+            "dedupe": {
+                **p["dedupe"],
+                "enabled": f["dedupe_enabled"],
+                "max_distance": f["dedupe_max_distance"],
+            },
+        }
+        films = []
+        samples: dict[str, list[dict[str, str]]] = {}
+        newly_kept: list[dict[str, str]] = []
+        for slug, (rows, metrics, _) in self.films.items():
+            new = reject_reasons(metrics, pcfg)
+            old = [r["reason"] for r in rows]
+            films.append(
+                {
+                    "film": rows[0]["film"] if rows else slug,
+                    "frames": len(rows),
+                    "now": dict(Counter(r or "ok" for r in old)),
+                    "new": dict(Counter(r or "ok" for r in new)),
+                    "newly_rejected": sum(bool(n) and not o for n, o in zip(new, old, strict=True)),
+                    "newly_kept": sum(o != "" and not n for n, o in zip(new, old, strict=True)),
+                    # Only a change of the usable set needs prepare + index; a tile that
+                    # moves from one reject reason to another changes nothing there.
+                    "changed": sum(bool(n) != bool(o) for n, o in zip(new, old, strict=True)),
+                }
+            )
+            # Tiles that newly fall under a reason come first: they show what the change does.
+            order = sorted(range(len(rows)), key=lambda i: new[i] == old[i])
+            for i in order:
+                n, o = new[i], old[i]
+                item = {"url": f"/tile/{slug}/{rows[i]['file']}", "film": rows[i]["film"],
+                        "timecode": rows[i]["timecode"], "was": o or "ok"}  # fmt: skip
+                if n and len(samples.setdefault(n, [])) < SAMPLES_PER_REASON:
+                    samples[n].append(item)
+                elif not n and o and len(newly_kept) < SAMPLES_PER_REASON:
+                    newly_kept.append(item)
+        return {
+            "films": films,
+            "samples": samples,
+            "newly_kept": newly_kept,
+            "needs_prepare": any(f["changed"] for f in films),
+        }
+
+    def tile(self, slug: str, name: str) -> bytes:
+        """A tile image, only if ``tiles.csv`` of a configured film names it."""
+        film = self.films.get(slug)
+        row = next((r for r in film[0] if r["file"] == name), None) if film else None
+        path = tile_file(film[2], row) if film and row else None
+        if path is None or not path.is_file():
+            raise FileNotFoundError(name)
+        return path.read_bytes()
+
+    # -------------------------------------------------------------------- save
+
+    def save(self, body: dict[str, Any]) -> dict[str, Any]:
+        if self.jobs.running:
+            raise Conflict("a job is running: save once it has finished or been cancelled")
+        r = self.parse_render(body.get("render") or {})
+        f = self.parse_filters(body.get("filters") or {})
+        wp = self.parse_wallpaper(body.get("wallpaper"))
+        layout = self.layout_for(wp)
+        target = self.target_choices().get(r["target"])
+        if target is None:
+            raise ValueError(f"unknown target image {r['target']!r}")
+        updates = {RENDER_KEYS[k]: v for k, v in r.items() if k != "target"}
+        updates[RENDER_KEYS["target"]] = self._config_value(target)
+        updates.update({FILTER_KEYS[k]: v for k, v in f.items()})
+        if body.get("wallpaper") is not None:
+            updates.update({f"wallpaper.{k}": v for k, v in wp.items()})
+        with self.lock:
+            changed = save_values(self.config_path, updates)
+            self.cfg = Config.load(self.config_path)
+        return {
+            "changed": changed,
+            "needs_prepare": bool(self.broken) or self.filters(f)["needs_prepare"],
+            "needs_prepare_size": self.describe(layout)["needs_prepare"],
+        }
+
+    # -------------------------------------------------------------------- jobs
+
+    def library_busy(self) -> str | None:
+        """Why the tiles cannot be read right now, or None."""
+        job = self.jobs.running
+        if job and job.steps[job.step] in ("prepare", "index"):
+            return f"the tile library is being rebuilt ({job.steps[job.step]}); back afterwards"
+        return self.broken
+
+    def plan(self, body: dict[str, Any]) -> tuple[list[str], list[str]]:
+        """The steps Save and apply runs for these values, and why it includes prepare."""
+        f = self.parse_filters(body.get("filters") or {})
+        layout = self.layout_for(self.parse_wallpaper(body.get("wallpaper")))
+        reasons = []
+        if self.broken:
+            reasons.append(self.broken)
+        else:
+            films = self.filters(f)["films"]
+            changed = sum(m["changed"] for m in films)
+            if changed:
+                reasons.append(f"the filters change whether {changed} tiles are usable")
+        if self.describe(layout)["needs_prepare"]:
+            reasons.append(
+                f"this wallpaper size needs tiles of {layout.tile_w_px} × {layout.tile_h_px} px, "
+                f"the current ones are {self.index.tile_size[0]} × {self.index.tile_size[1]} px"
+            )
+        # index is cheap when nothing changed, and catches a prepare run by hand.
+        return (["prepare", "index", "render"] if reasons else ["index", "render"]), reasons
+
+    def apply(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Save, then run the steps the saved values need.
+
+        A plan that includes ``prepare`` is only started with ``confirm: true``,
+        because prepare replaces every tile; without it nothing is saved and the
+        answer says what would run and why.
+        """
+        with self._apply_lock:
+            if self.jobs.running:
+                raise Conflict("a job is already running")
+            steps, reasons = self.plan(body)
+            if "prepare" in steps and body.get("confirm") is not True:
+                return {"confirm": steps, "reasons": reasons}
+            saved = self.save(body)
+            self._index_stamp = self.index_stamp()
+            try:
+                job = self.jobs.start(steps)
+            except JobBusy as exc:
+                raise Conflict(str(exc)) from exc
+            return {"saved": saved, "job": job}
+
+    def _after_step(self, step: str, ok: bool) -> None:
+        """Keep the session in step with what a finished step did to the files."""
+        if step == "prepare":
+            # Either way the tiles on disk no longer belong to the loaded index.
+            self.broken = (
+                "the tiles were re-cut but the index was not rebuilt: run Save and apply again"
+                if ok
+                else "prepare did not finish, so tiles are missing: run Save and apply again"
+            )
+        elif step == "index":
+            if ok and (self.broken or self.index_stamp() != self._index_stamp):
+                self.reload()
+            elif not ok and self.index_stamp() != self._index_stamp:
+                self.broken = "index did not finish: run Save and apply again"
+        elif step == "render" and not ok:
+            # The CLI leaves its 1 GB canvas behind when interrupted; the page cleans up.
+            (self.cfg.work_dir / "render" / "canvas.raw").unlink(missing_ok=True)
+
+    def job_status(self) -> dict[str, Any]:
+        return {
+            "job": self.jobs.status(),
+            "generation": self.generation,
+            "busy": self.library_busy(),
+            "output_dir": str(self.cfg.output_dir),
+        }
+
+
+# ---------------------------------------------------------------------- server
+
+
+class Handler(BaseHTTPRequestHandler):
+    session: Session
+    allowed_hosts: set[str]
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        pass  # one line per thumbnail would drown the terminal
+
+    def _send(self, status: int, body: bytes, ctype: str, cache: bool = False) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "max-age=3600" if cache else "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, data: Any, status: int = 200) -> None:
+        self._send(status, json.dumps(data).encode(), "application/json")
+
+    def _error(self, status: HTTPStatus, message: str) -> None:
+        self._json({"error": message}, status)
+
+    def _host_ok(self) -> bool:
+        return self.headers.get("Host", "") in self.allowed_hosts
+
+    def do_GET(self) -> None:
+        if not self._host_ok():
+            return self._error(HTTPStatus.FORBIDDEN, "wrong host")
+        path = unquote(urlsplit(self.path).path)
+        s = self.session
+        try:
+            if path in ("/", "/index.html"):
+                page = files("mosaic").joinpath("ui.html").read_bytes()
+                return self._send(200, page, "text/html; charset=utf-8")
+            if path == "/api/state":
+                return self._json(s.state())
+            if path == "/api/job":
+                return self._json(s.job_status())
+            if path.startswith("/img/"):
+                data = s.images.get(path[5:])
+                if data is None:
+                    return self._error(HTTPStatus.NOT_FOUND, "no such image")
+                return self._send(200, data, "image/jpeg")
+            if path.startswith("/target/"):
+                return self._send(200, s.target_thumb(path[8:]), "image/jpeg")
+            if path.startswith("/tile/"):
+                if busy := s.library_busy():
+                    return self._error(HTTPStatus.CONFLICT, busy)
+                slug, _, name = path[6:].partition("/")
+                return self._send(200, s.tile(slug, name), "image/jpeg", cache=True)
+        except FileNotFoundError:
+            return self._error(HTTPStatus.NOT_FOUND, "not found")
+        self._error(HTTPStatus.NOT_FOUND, "not found")
+
+    def do_POST(self) -> None:
+        if not self._host_ok():
+            return self._error(HTTPStatus.FORBIDDEN, "wrong host")
+        if urlsplit(self.path).path == "/api/targets":
+            return self._upload()
+        if self.headers.get_content_type() != "application/json":
+            return self._error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "JSON only")
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > MAX_BODY:
+            return self._error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "request too large")
+        try:
+            body = json.loads(self.rfile.read(length) or b"{}")
+            if not isinstance(body, dict):
+                raise ValueError("expected a JSON object")
+            s = self.session
+            routes = {
+                "/api/match": s.match,
+                "/api/filters": s.filters,
+                "/api/save": s.save,
+                "/api/apply": s.apply,
+                "/api/job/cancel": lambda _: {**s.job_status(), "job": s.jobs.cancel()},
+                "/api/targets/delete": s.delete_target,
+            }
+            path = urlsplit(self.path).path
+            route = routes.get(path)
+            if route is None:
+                return self._error(HTTPStatus.NOT_FOUND, "not found")
+            # Matching and the filter samples read tiles, which prepare replaces.
+            if path in ("/api/match", "/api/filters") and (busy := s.library_busy()):
+                raise Conflict(busy)
+            return self._json(route(body))
+        except Conflict as exc:
+            return self._error(HTTPStatus.CONFLICT, str(exc))
+        except ValueError as exc:  # also json.JSONDecodeError
+            return self._error(HTTPStatus.BAD_REQUEST, str(exc))
+
+    def _upload(self) -> None:
+        # An image content type and the X-Filename header both force a CORS
+        # preflight, so a foreign page cannot send this request either.
+        ctype = self.headers.get_content_type()
+        if ctype not in UPLOAD_TYPES:
+            return self._error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "JPEG, PNG, TIFF or WebP only")
+        filename = unquote(self.headers.get("X-Filename") or "")
+        if not filename:
+            return self._error(HTTPStatus.BAD_REQUEST, "X-Filename header missing")
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > MAX_UPLOAD:
+            return self._error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "image larger than 200 MB")
+        if length == 0:
+            return self._error(HTTPStatus.BAD_REQUEST, "empty upload")
+        try:
+            return self._json(self.session.upload_target(self.rfile.read(length), ctype, filename))
+        except ValueError as exc:
+            return self._error(HTTPStatus.BAD_REQUEST, str(exc))
+
+
+def make_server(session: Session, port: int = 0) -> ThreadingHTTPServer:
+    """A server on 127.0.0.1; ``port`` 0 picks a free one."""
+    handler = type("BoundHandler", (Handler,), {"session": session})
+    server = ThreadingHTTPServer(("127.0.0.1", port), handler)
+    real = server.server_address[1]
+    handler.allowed_hosts = {f"127.0.0.1:{real}", f"localhost:{real}"}
+    return server
+
+
+def serve(config_path: Path, port: int, open_browser: bool, preview_width: int) -> None:
+    print("loading index and tile thumbnails ...")
+    session = Session(config_path, preview_width)
+    server = make_server(session, port)
+    url = f"http://127.0.0.1:{server.server_address[1]}/"
+    print(f"library {len(session.index)} tiles; settings UI at {url}  (Ctrl+C to stop)")
+    if open_browser:
+        threading.Timer(0.5, webbrowser.open, (url,)).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print()
+    finally:
+        # A step runs in its own process group, so Ctrl-C here does not reach it.
+        if session.jobs.running:
+            print("cancelling the running job ...")
+            session.jobs.cancel()
+        server.server_close()

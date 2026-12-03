@@ -1,0 +1,104 @@
+# film-mosaic
+
+A Python CLI pipeline that builds a print-ready photo-mosaic wallpaper from film
+stills: `extract` (ffmpeg) → `prepare` → `index` → `render`/`coverage`, all
+reading one YAML config. Usage and the role of every step are in `README.md`;
+this file only holds what is needed to work on the code.
+
+A maintainer's machine may add personal rules in a `CLAUDE.md` of a parent
+directory (commit identity, post-merge hygiene). This file holds what is
+specific to this project and wins wherever the two differ.
+
+## Language
+
+- **Code, comments, docs, commit messages and PRs in English.** Conversation
+  with the user is in German.
+
+## Commands
+
+- `uv sync`: environment (needs `brew install ffmpeg vips`)
+- `uv run pytest -q`: unit tests plus an end-to-end run on a synthetic
+  ffmpeg test video (`tests/test_pipeline.py`, a few seconds)
+- `uv run ruff check src tests && uv run ruff format --check src tests`
+- `uv run mosaic info`: derived grid without touching any data
+- `uv run mosaic ui`: settings page on http://127.0.0.1:8765/
+
+## Things that are easy to get wrong
+
+- **Tiles are prepared for one pixel size.** `layout().tile_w_px/tile_h_px` is
+  the largest cell; cells in `exact` mode are 0–1 px smaller and get a centre
+  crop at render time. Changing dpi, tile width, aspect or `fit` means
+  re-running `prepare` and `index`; `load_index` refuses a mismatch instead of
+  rendering with wrong tiles. `--grid` test runs use `shrink_layout`, which
+  keeps the full layout's tile size for exactly that reason.
+- **The canvas never lives in RAM.** `render.assemble` writes tile rows into a
+  `np.memmap` raw file in `work/render/`, libvips streams from it. Do not
+  "simplify" this into one numpy array: at 349 MP that is a 1 GB allocation
+  plus copies, on a 16 GB machine that also runs everything else.
+- **The UI preview is a second render path.** `preview.render_preview` pastes
+  thumbnails decoded once per tile (JPEG draft mode) into an in-memory array of
+  a few megapixels; it ignores the 0-1 px cell differences of `exact` mode.
+  Tint and matching are shared with `render`, so a change there shows in both;
+  anything added to `render.assemble` (a new per-tile effect) has to be added
+  to the preview too, or the UI stops showing what gets printed.
+- **The UI's wallpaper size is per request, not the prepared layout.**
+  `Session.layout` is the layout the tiles were cut for (what `load_index`
+  checks); `layout_for()` builds the one a request asks for. Matching and the
+  preview work with any size because they use colour features and scaled
+  thumbnails; caches of targets, thumbnails and the last match are keyed by
+  layout for that reason. Only `render` needs re-prepared tiles.
+- **The UI re-classifies tiles from `tiles.csv`**, through the same
+  `prepare.reject_reasons` that `prepare` uses. `prepare` classifies on the
+  values rounded to the 4 decimals the CSV holds, so both agree exactly; keep
+  it that way when adding a filter (its measurement must go into `tiles.csv`).
+- **`config.yaml` is written with ruamel.yaml** (`config.save_values`), never
+  PyYAML, which would drop every comment. Reading stays on PyYAML.
+- **The UI server binds to 127.0.0.1 and checks `Host` and the JSON content
+  type** on every request, because it writes the config and serves files.
+  Tiles are served only by the name `tiles.csv` gives them, target thumbnails
+  only by a name listed in the target folder, never by a path from the URL.
+  Target uploads (`POST /api/targets`) are the one non-JSON POST: a raw image
+  body with an `image/*` type and an `X-Filename` header, which force a CORS
+  preflight just like JSON does. The file name is reduced to a safe stem, the
+  content is decoded and its format must match the type before it is saved.
+- **Save and apply runs pipeline steps as subprocesses** (`jobs.JobRunner`:
+  `python -m mosaic.cli -c <config> <step>`, one job at a time, own process
+  group so Cancel can send SIGINT like Ctrl-C). They read the *saved* config,
+  which is why saving is refused while a job runs. Progress is parsed from the
+  `tqdm` lines the steps print anyway; keep a bar's `desc` free of `:` and `|`.
+- **`prepare` deletes the tiles folder under a running UI.** While `prepare`
+  or `index` runs, and after either failed (`Session.broken`), everything that
+  reads tiles answers 409 (`library_busy`). After `index` the session reloads
+  (`Session.reload`) when the index files changed or the library was broken,
+  and bumps `generation`, which tells the page to refresh. A new step that
+  changes tiles or the index must go through the same path.
+- **Deleting a target goes through `send2trash`**, never `unlink`, and refuses
+  the target `config.yaml` names. Tests replace `mosaic.ui.send2trash` (fixture
+  `trash`): a test run must not fill the real Trash. The target caches are keyed
+  by name *and* mtime, because a deleted name can be taken by a new upload.
+- **libvips stores resolution in pixels per mm**, not dpi (`render.open_canvas`
+  divides by 25.4). `tiffsave(resunit="inch")` converts on write.
+- **Scene detection that finds nothing makes ffmpeg exit non-zero** ("Could not
+  open encoder before EOF"). `_run_ffmpeg` treats that as zero frames so the
+  interval fallback can run.
+- **The index is per film and fingerprinted** by `tiles.csv`, the grid size and
+  the list of tile files present, so deleting a tile by hand and re-running
+  `index` drops it.
+- **Heatmap labels say `dE`, not `ΔE`:** Pillow's built-in font has no Δ or ≥
+  glyph. Terminal output keeps `ΔE`.
+
+## Data
+
+`work/`, `output/`, `targets/` and `config.yaml` are git-ignored: films, frames,
+tiles and renders are local and large (one film ≈ 200 MB of frames and tiles,
+one full render ≈ 1.4 GB plus a 1 GB temporary canvas).
+
+## Workflow
+
+- **Branch and PR for every change**, squash-merged after sign-off and a green
+  CI. The one exception: a change whose file list is exclusively `*.md` may go
+  straight onto `main`. "Exclusively" is literal; check `git diff --name-only`.
+- **CI** (`.github/workflows/ci.yml`) runs lint and tests on pull requests to
+  `main` only; a direct push gets no CI signal.
+- **Commit messages:** Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`),
+  English, imperative, with a body that says why.

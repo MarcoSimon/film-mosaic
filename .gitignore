@@ -1,0 +1,17 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# Local configuration (paths to films and target images)
+config.yaml
+
+# Pipeline data and results: large, and derived from the films
+work/
+output/
+targets/
+
+# macOS
+.DS_Store
