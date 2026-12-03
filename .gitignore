@@ -5,8 +5,10 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 
-# Local configuration (paths to films and target images)
+# Local configuration (paths to films and target images) and the mosaics built on it
 config.yaml
+config.yaml.pre-projects
+projects/
 
 # Pipeline data and results: large, and derived from the films
 work/

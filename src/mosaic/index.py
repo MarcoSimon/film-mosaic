@@ -143,7 +143,10 @@ def load_index(
     if sources is None:
         sources = cfg.mosaic_sources()
         if not sources:
-            raise SystemExit("every source is switched off: set 'enabled: true' on a film")
+            raise SystemExit(
+                f"project {cfg.project}: every source is switched off: "
+                "take a film off its films_off list"
+            )
     parts = []
     for src in sources:
         p = index_path(cfg, src.slug)

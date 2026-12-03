@@ -8,7 +8,7 @@ import sys
 import time
 from pathlib import Path
 
-from .config import Config, describe_layout
+from .config import Config, describe_layout, list_projects
 
 
 def _grid(text: str) -> tuple[int, int]:
@@ -221,9 +221,33 @@ def cmd_profile(cfg: Config, args: argparse.Namespace) -> None:
             print(f"bars           {path}")
 
 
+def cmd_projects(cfg: Config, args: argparse.Namespace) -> None:
+    """Every project next to config.yaml; the active one marked with *."""
+    for slug in list_projects(cfg.base_dir):
+        try:
+            p = Config.load(cfg.path, slug)  # type: ignore[arg-type]
+        except SystemExit as exc:
+            print(f"  {slug:<20} cannot be read: {exc}")
+            continue
+        w, target = p["wallpaper"], p["render"]["target"]
+        mark = "*" if slug == cfg.active else " "
+        off = f" · {len(p.films_off)} film(s) off" if p.films_off else ""
+        photos = " · photos" if p.photos_enabled else ""
+        print(
+            f"{mark} {slug:<20} {Path(target).name if target else 'no target'} · "
+            f"{w['width_mm']:g} × {w['height_mm']:g} mm at {w['dpi']:g} dpi{off}{photos}"
+        )
+    print(f"(* active, named in {cfg.path.name if cfg.path else 'config.yaml'}; "
+          "-p NAME runs a step for another)")  # fmt: skip
+
+
 def cmd_ui(cfg: Config, args: argparse.Namespace) -> None:
     from .ui import serve
 
+    if args.project:
+        from .config import save_project_choice
+
+        save_project_choice(Path(args.config), cfg.project or args.project)
     serve(Path(args.config), args.port, not args.no_browser, args.preview_width)
 
 
@@ -231,6 +255,12 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="mosaic", description=__doc__)
     p.add_argument(
         "-c", "--config", default="config.yaml", help="YAML config (default: %(default)s)"
+    )
+    p.add_argument(
+        "-p",
+        "--project",
+        help="project in projects/ to use (default: the one config.yaml names); "
+        "extract, prepare and index share the library, prepare cuts for its wallpaper",
     )
     sub = p.add_subparsers(dest="command", required=True)
 
@@ -246,7 +276,7 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument(
             "--grid", type=_grid, help="test grid COLSxROWS instead of the full wallpaper"
         )
-        sp.add_argument("--out", help="output directory (overrides paths.output_dir)")
+        sp.add_argument("--out", help="output directory (default: <paths.output_dir>/<project>)")
 
     sp = sub.add_parser("info", help="show the derived grid and tile counts")
     sp.add_argument("--grid", type=_grid)
@@ -321,8 +351,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--skip-end", type=float, help="seconds left out at a video's end")
     sp.add_argument("--deinterlace", action="store_true", help="for interlaced TV recordings")
     sp.add_argument("--image", action="store_true", help="save a bar per film to <out>/profile/")
-    sp.add_argument("--out", help="output directory (overrides paths.output_dir)")
+    sp.add_argument("--out", help="output directory (default: <paths.output_dir>/<project>)")
     sp.set_defaults(func=cmd_profile)
+
+    sp = sub.add_parser("projects", help="list the projects, the active one marked")
+    sp.set_defaults(func=cmd_projects)
 
     sp = sub.add_parser("ui", help="local web page to tune the settings with a live preview")
     sp.add_argument("--port", type=int, default=8765, help="(default: %(default)s, 0 = any)")
@@ -339,7 +372,7 @@ def main(argv: list[str] | None = None) -> None:
     cfg_path = Path(args.config)
     if not cfg_path.exists():
         sys.exit(f"config not found: {cfg_path} (copy config.example.yaml to config.yaml)")
-    cfg = Config.load(cfg_path)
+    cfg = Config.load(cfg_path, args.project)
     t0 = time.monotonic()
     args.func(cfg, args)
     print(f"done in {time.monotonic() - t0:.0f}s")

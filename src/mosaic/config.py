@@ -2,6 +2,14 @@
 
 Nothing about the grid, pixel sizes or strips is hard-coded: it all follows from
 the wallpaper size, the print resolution and the nominal tile width/aspect.
+
+The configuration is split in two. ``config.yaml`` holds the **library**:
+everything that makes frames, tiles and the index (paths, sources, extract,
+prepare, index, tile), shared by every mosaic. A **project** in
+``projects/<slug>.yaml`` holds one mosaic: the wallpaper, the render and coverage
+settings, the films it leaves out (``films_off``) and whether the photos are in
+it. ``config.yaml`` names the active one (``project:``); ``Config.load`` merges
+the two, so the rest of the code reads one set of values.
 """
 
 from __future__ import annotations
@@ -18,7 +26,12 @@ import yaml
 MM_PER_INCH = 25.4
 
 DEFAULTS: dict[str, Any] = {
-    "paths": {"work_dir": "work", "output_dir": "output", "photos_dir": "photos"},
+    "paths": {
+        "work_dir": "work",
+        "output_dir": "output",
+        "photos_dir": "photos",
+        "target_dir": "targets",
+    },
     "wallpaper": {"width_mm": 4000, "height_mm": 2500, "dpi": 150},
     "tile": {"width_mm": 60, "aspect": "16:9", "fit": "exact"},
     "sources": [],
@@ -74,6 +87,12 @@ DEFAULTS: dict[str, Any] = {
 }
 
 
+# The sections of a project file; everything else belongs to config.yaml.
+PROJECT_KEYS = ("wallpaper", "render", "coverage", "photos", "films_off")
+PROJECTS_DIR = "projects"
+DEFAULT_PROJECT = "default"
+
+
 def _merge(base: dict, override: dict) -> dict:
     out = copy.deepcopy(base)
     for key, value in (override or {}).items():
@@ -100,6 +119,41 @@ PHOTOS_NAME, PHOTOS_SLUG = "Photos", "photos"
 def slugify(name: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
     return slug or "film"
+
+
+def project_slug(name: str) -> str:
+    """A project's name as a safe file stem; empty for a name with nothing usable."""
+    return re.sub(r"[^a-z0-9]+", "-", str(name).lower()).strip("-")[:60]
+
+
+def projects_dir(base_dir: Path) -> Path:
+    return Path(base_dir) / PROJECTS_DIR
+
+
+def project_path(base_dir: Path, slug: str) -> Path:
+    if not slug or project_slug(slug) != slug:
+        raise ValueError(f"not a project name: {slug!r}")
+    return projects_dir(base_dir) / f"{slug}.yaml"
+
+
+def list_projects(base_dir: Path) -> list[str]:
+    """The projects next to a config.yaml, by name; a linked file is not one."""
+    d = projects_dir(base_dir)
+    if not d.is_dir():
+        return []
+    return sorted(
+        p.stem
+        for p in d.glob("*.yaml")
+        if p.is_file() and not p.is_symlink() and project_slug(p.stem) == p.stem
+    )
+
+
+def _read_yaml(path: Path) -> dict[str, Any]:
+    with path.open(encoding="utf-8") as fh:
+        raw = yaml.safe_load(fh) or {}
+    if not isinstance(raw, dict):
+        raise SystemExit(f"{path} must hold a mapping of settings")
+    return raw
 
 
 def mm_to_px(mm: float, dpi: float) -> int:
@@ -303,20 +357,76 @@ class Source:
 
 
 class Config:
-    def __init__(self, data: dict[str, Any], base_dir: Path):
+    def __init__(
+        self,
+        data: dict[str, Any],
+        base_dir: Path,
+        project: str | None = None,
+        films_off: list[str] | tuple[str, ...] = (),
+        path: Path | None = None,
+        active: str | None = None,
+    ):
         self.data = data
         self.base_dir = base_dir
+        # The project these values come from (None: a config built in code), the
+        # one config.yaml names, and config.yaml itself.
+        self.project = project
+        self.active = active
+        self.path = path
+        if not isinstance(films_off, (list, tuple)) or not all(
+            isinstance(f, str) for f in films_off
+        ):
+            raise SystemExit("films_off must be a list of film names")
+        self.films_off = frozenset(films_off)
 
     @classmethod
-    def load(cls, path: str | Path) -> Config:
+    def load(cls, path: str | Path, project: str | None = None) -> Config:
+        """config.yaml plus a project: the one given, else the one it names.
+
+        A config.yaml from before projects (no ``project:``) is migrated first.
+        """
         path = Path(path).expanduser().resolve()
-        with path.open(encoding="utf-8") as fh:
-            raw = yaml.safe_load(fh) or {}
-        return cls(_merge(DEFAULTS, raw), path.parent)
+        raw = _read_yaml(path)
+        if "project" not in raw:
+            migrate_config(path)
+            raw = _read_yaml(path)
+        stray = [k for k in PROJECT_KEYS if k in raw]
+        if stray:
+            raise SystemExit(
+                f"{', '.join(stray)} in {path.name} belong to a project: move them into "
+                f"{PROJECTS_DIR}/{raw['project']}.yaml"
+            )
+        active = str(raw["project"])
+        slug = project or active
+        try:
+            ppath = project_path(path.parent, slug)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
+        if not ppath.is_file():
+            known = ", ".join(list_projects(path.parent)) or "none"
+            raise SystemExit(f"no project {slug!r} ({ppath} is missing); projects: {known}")
+        praw = _read_yaml(ppath)
+        unknown = [k for k in praw if k not in PROJECT_KEYS]
+        if unknown:
+            raise SystemExit(
+                f"{', '.join(unknown)} in {ppath.name} belong to config.yaml, not a project"
+            )
+        films_off = praw.pop("films_off", None) or []
+        data = _merge(_merge(DEFAULTS, raw), praw)
+        return cls(data, path.parent, slug, films_off, path, active)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], base_dir: Path) -> Config:
-        return cls(_merge(DEFAULTS, data), base_dir)
+        """Library and project values in one mapping, without files: for tests and tools."""
+        data = dict(data)
+        films_off = data.pop("films_off", None) or []
+        return cls(_merge(DEFAULTS, data), base_dir, films_off=films_off)
+
+    @property
+    def project_path(self) -> Path:
+        if self.project is None:
+            raise ValueError("this configuration has no project file")
+        return project_path(self.base_dir, self.project)
 
     def __getitem__(self, key: str) -> Any:
         return self.data[key]
@@ -330,8 +440,14 @@ class Config:
         return self.resolve(self.data["paths"]["work_dir"])
 
     @property
-    def output_dir(self) -> Path:
+    def output_root(self) -> Path:
+        """``paths.output_dir``: the folder that holds every project's own."""
         return self.resolve(self.data["paths"]["output_dir"])
+
+    @property
+    def output_dir(self) -> Path:
+        """Where this project's results go: its own folder, so projects never mix."""
+        return self.output_root / self.project if self.project else self.output_root
 
     def frames_dir(self, slug: str) -> Path:
         return self.work_dir / "frames" / slug
@@ -346,7 +462,14 @@ class Config:
 
     @property
     def photos_enabled(self) -> bool:
+        """Whether this project puts the photos into its mosaic."""
         return bool(self.data["photos"]["enabled"])
+
+    @property
+    def photos_in_library(self) -> bool:
+        """The photos are a source once a project switches them on, and stay one
+        while their tiles are prepared, so another project can switch them live."""
+        return self.photos_enabled or (self.tiles_dir(PHOTOS_SLUG) / "tiles.csv").exists()
 
     @property
     def index_dir(self) -> Path:
@@ -369,7 +492,7 @@ class Config:
         return shrink_layout(full, *grid_override) if grid_override else full
 
     def sources(self, only: list[str] | None = None) -> list[Source]:
-        """Every source of the library, switched-off films included."""
+        """Every source of the library, those this project switches off included."""
         out = []
         for entry in self.data["sources"]:
             if isinstance(entry, str):
@@ -379,24 +502,29 @@ class Config:
             slug = slugify(name)
             if slug == PHOTOS_SLUG:
                 raise SystemExit(f"the source name {name!r} is taken by the photo folder")
+            if "enabled" in entry:
+                raise SystemExit(
+                    f"[{slug}] 'enabled' is a project setting now: list the film under "
+                    "films_off in the project file instead"
+                )
             if only and slug not in only and name not in only:
                 continue
-            enabled = entry.get("enabled", True)
-            if not isinstance(enabled, bool):
-                raise SystemExit(f"[{slug}] enabled must be true or false, got {enabled!r}")
-            opts = {k: v for k, v in entry.items() if k not in ("name", "path", "enabled")}
-            out.append(Source(name=name, slug=slug, path=path, options=opts, enabled=enabled))
-        if self.photos_enabled and (not only or PHOTOS_SLUG in only or PHOTOS_NAME in only):
-            out.append(Source(PHOTOS_NAME, PHOTOS_SLUG, self.photos_dir, {}, kind="photos"))
+            opts = {k: v for k, v in entry.items() if k not in ("name", "path")}
+            on = name not in self.films_off and slug not in self.films_off
+            out.append(Source(name=name, slug=slug, path=path, options=opts, enabled=on))
+        if self.photos_in_library and (not only or PHOTOS_SLUG in only or PHOTOS_NAME in only):
+            out.append(
+                Source(PHOTOS_NAME, PHOTOS_SLUG, self.photos_dir, {}, kind="photos",
+                       enabled=self.photos_enabled)
+            )  # fmt: skip
         if only and not out:
             raise SystemExit(f"no source matches {only}")
         return out
 
     @property
     def target_dir(self) -> Path:
-        """The folder of the target images: that of ``render.target``, else ``targets/``."""
-        current = self.data["render"]["target"]
-        return self.resolve(current).parent if current else self.base_dir / "targets"
+        """The one folder of target images, shared by every project."""
+        return self.resolve(self.data["paths"]["target_dir"])
 
     @property
     def target_crops(self) -> dict[str, TargetCrop]:
@@ -421,7 +549,8 @@ class Config:
         return self.target_crops.get(path.name, TargetCrop())
 
     def mosaic_sources(self) -> list[Source]:
-        """The sources whose tiles go into the mosaic: every one not switched off."""
+        """The sources whose tiles go into this project's mosaic: every one not
+        switched off, the photos only when the project switches them on."""
         return [src for src in self.sources() if src.enabled]
 
     def extract_options(self, source: Source) -> dict[str, Any]:
@@ -446,15 +575,8 @@ def describe_layout(layout: Layout) -> str:
     return "\n".join(lines)
 
 
-def save_values(path: str | Path, updates: dict[str, Any]) -> list[str]:
-    """Write ``{"render.tint": 0.2, ...}`` into a YAML config, keeping its comments.
-
-    PyYAML would drop every comment, so this goes through ruamel.yaml's round-trip
-    mode: only the named values change, missing sections are created. Returns the
-    keys whose value actually changed.
-    """
+def _yaml_rt():
     from ruamel.yaml import YAML
-    from ruamel.yaml.comments import CommentedMap
 
     yaml_rt = YAML()
     yaml_rt.preserve_quotes = True
@@ -463,6 +585,95 @@ def save_values(path: str | Path, updates: dict[str, Any]) -> list[str]:
     yaml_rt.representer.add_representer(
         type(None), lambda r, _: r.represent_scalar("tag:yaml.org,2002:null", "null")
     )
+    return yaml_rt
+
+
+def _dump(yaml_rt: Any, doc: Any, path: Path) -> None:
+    """Write beside and rename into place: a reader never sees half a file."""
+    tmp = path.with_name(path.name + ".tmp")
+    with tmp.open("w", encoding="utf-8") as fh:
+        yaml_rt.dump(doc, fh)
+    tmp.replace(path)
+
+
+def migrate_config(path: str | Path) -> None:
+    """Move the mosaic's values of a config.yaml from before projects into
+    ``projects/default.yaml`` and name that project in config.yaml.
+
+    Goes through ruamel.yaml, so the comments travel with their values. A source's
+    ``enabled: false`` becomes the project's ``films_off``. A target outside
+    ``targets/`` keeps its folder as the shared target folder.
+    """
+    from ruamel.yaml.comments import CommentedMap
+
+    path = Path(path)
+    yaml_rt = _yaml_rt()
+    with path.open(encoding="utf-8") as fh:
+        doc = yaml_rt.load(fh)
+    if doc is None:
+        doc = CommentedMap()
+    if not isinstance(doc, dict):
+        raise SystemExit(f"{path} must hold a mapping of settings")
+    if "project" in doc:
+        return
+    target = project_path(path.parent, DEFAULT_PROJECT)
+    if target.exists():
+        raise SystemExit(
+            f"{path.name} names no project but {target} exists: "
+            f"add 'project: {DEFAULT_PROJECT}' to {path.name}"
+        )
+    project = CommentedMap()
+    for key in PROJECT_KEYS:
+        if key in doc:
+            project[key] = doc.pop(key)
+    off = []
+    for entry in doc.get("sources") or []:
+        if isinstance(entry, dict) and "enabled" in entry:
+            if entry["enabled"] is False:
+                off.append(entry.get("name") or Path(str(entry["path"])).expanduser().stem)
+            del entry["enabled"]
+    if off:
+        project["films_off"] = off
+    current = (project.get("render") or {}).get("target")
+    if current:
+        folder = Path(str(current)).expanduser()
+        folder = (folder if folder.is_absolute() else path.parent / folder).resolve().parent
+        if folder != (path.parent / "targets").resolve():
+            try:
+                value = str(folder.relative_to(path.parent.resolve()))
+            except ValueError:
+                value = str(folder)
+            if not isinstance(doc.get("paths"), dict):
+                doc["paths"] = CommentedMap()
+            doc["paths"]["target_dir"] = value
+    doc.insert(0, "project", DEFAULT_PROJECT)
+    backup = path.with_name(path.name + ".pre-projects")
+    if not backup.exists():  # the file as it was, to go back to an older version
+        backup.write_bytes(path.read_bytes())
+    target.parent.mkdir(parents=True, exist_ok=True)
+    _dump(yaml_rt, project, target)  # first: config.yaml must never name a missing file
+    _dump(yaml_rt, doc, path)
+    print(
+        f"projects: the mosaic's settings moved from {path.name} into {target} "
+        f"(the old file is kept as {backup.name})"
+    )
+
+
+def save_project_choice(path: str | Path, slug: str) -> list[str]:
+    """Name the active project in config.yaml."""
+    return save_values(path, {"project": slug})
+
+
+def save_values(path: str | Path, updates: dict[str, Any]) -> list[str]:
+    """Write ``{"render.tint": 0.2, ...}`` into a YAML config, keeping its comments.
+
+    PyYAML would drop every comment, so this goes through ruamel.yaml's round-trip
+    mode: only the named values change, missing sections are created. Returns the
+    keys whose value actually changed.
+    """
+    from ruamel.yaml.comments import CommentedMap
+
+    yaml_rt = _yaml_rt()
     path = Path(path)
     with path.open(encoding="utf-8") as fh:
         doc = yaml_rt.load(fh)
@@ -480,57 +691,61 @@ def save_values(path: str | Path, updates: dict[str, Any]) -> list[str]:
             node[leaf] = value
             changed.append(dotted)
     if changed:
-        tmp = path.with_name(path.name + ".tmp")
-        with tmp.open("w", encoding="utf-8") as fh:
-            yaml_rt.dump(doc, fh)
-        tmp.replace(path)
+        _dump(yaml_rt, doc, path)
     return changed
 
 
-def save_sources_enabled(path: str | Path, states: dict[str, bool]) -> list[str]:
-    """Switch films on or off in a YAML config, keeping its comments.
+def save_settings(cfg: Config, updates: dict[str, Any]) -> list[str]:
+    """Write dotted keys where they belong: a project's into its file, the rest
+    into config.yaml."""
+    project = {k: v for k, v in updates.items() if k.split(".")[0] in PROJECT_KEYS}
+    library = {k: v for k, v in updates.items() if k not in project}
+    changed = []
+    if library:
+        if cfg.path is None:
+            raise ValueError("this configuration has no file")
+        changed += save_values(cfg.path, library)
+    if project:
+        changed += save_values(cfg.project_path, project)
+    return changed
 
-    ``states`` maps a source's slug to whether it goes into the mosaic. A film
-    switched off gets ``enabled: false``; switched on again, an existing key is
-    set to ``true`` rather than removed, so a comment next to it stays put. A
-    source written as a bare path becomes a mapping only when it is switched off.
-    Returns ``sources.<slug>.enabled`` for every film whose state changed.
+
+def save_films_off(path: str | Path, films: list[Source], on: set[str]) -> list[str]:
+    """Write which films a project leaves out of its mosaic, keeping its comments.
+
+    ``films`` are the library's films in their order, ``on`` the slugs in the
+    mosaic. The project lists the others by name under ``films_off``, so a film
+    added to the library later is in every project. Returns ``films.<slug>`` for
+    every film whose state changed.
     """
-    from ruamel.yaml import YAML
-    from ruamel.yaml.comments import CommentedMap
+    from ruamel.yaml.comments import CommentedMap, CommentedSeq
 
-    yaml_rt = YAML()
-    yaml_rt.preserve_quotes = True
-    yaml_rt.indent(mapping=2, sequence=4, offset=2)
+    yaml_rt = _yaml_rt()
     path = Path(path)
     with path.open(encoding="utf-8") as fh:
         doc = yaml_rt.load(fh)
-    entries = (doc or {}).get("sources") or []
-    changed = []
-    for i, entry in enumerate(entries):
-        mapping = entry if isinstance(entry, dict) else None
-        p = mapping["path"] if mapping is not None else entry
-        name = (mapping or {}).get("name") or Path(str(p)).expanduser().stem
-        slug = slugify(name)
-        if slug not in states:
-            continue
-        on = bool(states[slug])
-        if (mapping or {}).get("enabled", True) == on:
-            continue
-        if mapping is None:
-            mapping = entries[i] = CommentedMap(path=entry)
-        mapping["enabled"] = on
-        changed.append(f"sources.{slug}.enabled")
-    if changed:
-        tmp = path.with_name(path.name + ".tmp")
-        with tmp.open("w", encoding="utf-8") as fh:
-            yaml_rt.dump(doc, fh)
-        tmp.replace(path)
+    if doc is None:
+        doc = CommentedMap()
+    old = {str(v) for v in (doc.get("films_off") or [])}
+    was_off = {f.slug for f in films if f.name in old or f.slug in old}
+    now_off = [f for f in films if f.slug not in on]
+    changed = [f"films.{f.slug}" for f in films if (f.slug in was_off) != (f.slug not in on)]
+    if not changed:
+        return []
+    # A name that is no film of the library (yet) stays: it may be one being added.
+    known = {f.name for f in films} | {f.slug for f in films}
+    unknown = [str(v) for v in (doc.get("films_off") or []) if str(v) not in known]
+    names = [f.name for f in now_off] + unknown
+    if names:
+        doc["films_off"] = CommentedSeq(names)
+    else:
+        doc.pop("films_off", None)
+    _dump(yaml_rt, doc, path)
     return changed
 
 
 def save_target_crops(path: str | Path, crops: dict[str, TargetCrop | None]) -> list[str]:
-    """Set or remove the crop of target images in a YAML config, keeping its comments.
+    """Set or remove the crop of target images in a project file, keeping its comments.
 
     ``crops`` maps a target's file name to its crop; None or the centred full-size
     crop removes the entry, which means the same. File names hold dots, so they
@@ -538,12 +753,9 @@ def save_target_crops(path: str | Path, crops: dict[str, TargetCrop | None]) -> 
     flow style, one line per target. Returns ``render.target_crops.<name>`` for
     every entry that changed.
     """
-    from ruamel.yaml import YAML
     from ruamel.yaml.comments import CommentedMap, CommentedSeq
 
-    yaml_rt = YAML()
-    yaml_rt.preserve_quotes = True
-    yaml_rt.indent(mapping=2, sequence=4, offset=2)
+    yaml_rt = _yaml_rt()
     path = Path(path)
     with path.open(encoding="utf-8") as fh:
         doc = yaml_rt.load(fh)
@@ -583,8 +795,5 @@ def save_target_crops(path: str | Path, crops: dict[str, TargetCrop | None]) -> 
             render["target_crops"] = entries
         else:
             render.pop("target_crops", None)
-        tmp = path.with_name(path.name + ".tmp")
-        with tmp.open("w", encoding="utf-8") as fh:
-            yaml_rt.dump(doc, fh)
-        tmp.replace(path)
+        _dump(yaml_rt, doc, path)
     return changed

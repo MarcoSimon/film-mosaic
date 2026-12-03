@@ -38,7 +38,7 @@ render:
     for step in (["extract"], ["prepare"], ["index"], ["render", "--grid", "6x4"]):
         main(cfg + step)
 
-    out = tmp_path / "output"
+    out = tmp_path / "output" / "default"  # the project the old config moved into
     mosaic = pyvips.Image.new_from_file(str(out / "mosaic.tif"))
     assert (mosaic.width, mosaic.height) == (6 * 353, 4 * 200)
     assert mosaic.xres == pytest.approx(150 / 25.4)

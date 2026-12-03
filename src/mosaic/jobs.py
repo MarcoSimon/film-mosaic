@@ -1,7 +1,7 @@
 """Run pipeline steps for the UI: one job at a time, each step a ``mosaic`` subprocess.
 
-A step runs as ``python -m mosaic.cli -c <config> <step>`` against the saved
-config, so the pipeline code stays as it is and its memory (the render canvas,
+A step runs as ``python -m mosaic.cli -c <config> -p <project> <step>`` against
+the saved config, so the pipeline code stays as it is and its memory (the render canvas,
 the worker pools of ``prepare`` and ``index``) never lives in the server. The
 progress comes from the ``tqdm`` bars the steps print anyway.
 
@@ -89,13 +89,17 @@ class JobRunner:
         command: Callable[[str], list[str]] | None = None,
     ):
         self.config_path = config_path
+        # The project a step runs for; the page's own, whatever config.yaml says by then.
+        self.project: str | None = None
         self.after_step = after_step
         self.command = command or self._mosaic
         self.lock = threading.Lock()
         self.job: Job | None = None
 
     def _mosaic(self, step: str) -> list[str]:
-        return [sys.executable, "-m", "mosaic.cli", "-c", str(self.config_path), *STEPS[step]]
+        project = ["-p", self.project] if self.project else []
+        return [sys.executable, "-m", "mosaic.cli", "-c", str(self.config_path), *project,
+                *STEPS[step]]  # fmt: skip
 
     @property
     def running(self) -> Job | None:

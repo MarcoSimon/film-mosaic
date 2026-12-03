@@ -115,8 +115,9 @@ def test_the_command_ranks_candidates_and_saves_a_sheet(project, capsys):
     first, second = out.index("green.mp4"), out.index("red.mp4   ")
     assert first < second  # ranked by the green ranges asked for
     assert "8 of 8 samples usable" in out and "An estimate" in out
-    assert (project / "output" / "scout" / "green.jpg").exists()
-    assert not (project / "output" / "scout" / "red.jpg").exists()  # helps no green cell
+    sheets = project / "output" / "default" / "scout"
+    assert (sheets / "green.jpg").exists()
+    assert not (sheets / "red.jpg").exists()  # helps no green cell
     assert not (project / "work").exists()  # nothing is extracted
 
     main([*cfg])  # without --range, red helps the red half as much
