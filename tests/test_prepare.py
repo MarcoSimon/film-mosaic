@@ -2,7 +2,7 @@ import numpy as np
 from PIL import Image
 
 from mosaic.config import DEFAULTS
-from mosaic.prepare import classify, dedupe, detect_crop, measure
+from mosaic.prepare import classify, dedupe, detect_crop, measure, upscale_factor
 
 FILTERS = DEFAULTS["prepare"]["filters"]
 
@@ -41,3 +41,11 @@ def test_dedupe_keeps_first_in_order():
     a, b, c = "ffff0000ffff0000", "ffff0000ffff0001", "0123456789abcdef"
     dupes = dedupe([a, b, c], order=[1, 0, 2], max_distance=4)
     assert dupes == {0}
+
+
+def test_upscale_factor_uses_the_centre_crop_to_the_tile_aspect():
+    scope = (0, 95, 1280, 530)  # 2.41:1 film in a 720p frame
+    assert upscale_factor(scope, (942, 530)) == 1.0  # 16:9 crop of it: 942 x 530
+    assert upscale_factor(scope, (471, 265)) == 0.5
+    assert round(upscale_factor(scope, (1413, 795)), 2) == 1.5
+    assert upscale_factor((0, 0, 640, 640), (320, 180)) == 0.5  # square: width limits

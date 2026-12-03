@@ -53,7 +53,7 @@ uv run mosaic ui                        #    tune the settings with a live previ
 uv run mosaic ui                        # opens http://127.0.0.1:8765/ in the browser
 ```
 
-A local page with the wallpaper size, the matching and render settings (target
+A local page with the wallpaper size and print resolution, the matching and render settings (target
 image, use limit incl. unlimited, minimum distance, candidates, tint, seed) and
 the `prepare` filters.
 
@@ -63,6 +63,20 @@ format** sets the height so nothing is cut. A new size previews live, because
 matching only needs the tiles' colours; if it changes the tile size in pixels,
 the full render needs `prepare` and `index` first (the page says so, and **Save and
 apply** runs them).
+
+**Resolution** offers 72, 100, 150 and 300 dpi, each labelled with the
+megapixels it gives at the current size, and **Custom…** for any value from 25 to
+600 dpi (a saved value outside the list opens there). 72–100 dpi suit a screen
+wallpaper or a wall seen from afar, 150 dpi a print seen up close. The resolution
+changes the pixels, not the grid: the preview stays the same, but every tile is
+re-cut at the new size. Pixels grow with the square of the dpi, so 300 dpi is four
+times the 150 dpi render and canvas (about 5.6 GB plus 4 GB on the default wall).
+
+The page also says up to which resolution the films give sharp tiles: a tile
+larger than a film's picture area (black bars cropped, from `meta.json`) is
+upscaled from it and looks soft in print, and the page names the films and by how
+much. `prepare` prints the same warning. Closing or reloading the page with
+changes that were neither saved nor applied asks first.
 
 Clicking the preview enlarges it in the page: a click zooms to full size, ← and →
 switch between preview and heatmaps, Esc closes. The sidebar shows the active target image; clicking it opens a gallery

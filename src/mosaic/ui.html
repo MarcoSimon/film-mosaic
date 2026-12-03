@@ -32,8 +32,10 @@
   .ctl .hint { font-size: 12px; color: var(--muted); margin-top: 2px; }
   .row { display: flex; gap: 8px; align-items: center; }
   input[type=range] { flex: 1; accent-color: var(--accent); min-width: 0; }
-  input[type=number] { width: 84px; padding: 3px 6px; border: 1px solid var(--line);
+  input[type=number], select { width: 84px; padding: 3px 6px; border: 1px solid var(--line);
        border-radius: 6px; background: var(--bg); color: var(--ink); font: inherit; }
+  .dpi { display: flex; gap: 6px; }
+  .dpi select { flex: 1; width: auto; }
   .check { font-weight: 400; display: inline-flex; gap: 5px; align-items: center; }
   button { font: inherit; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line);
            background: var(--bg); color: var(--ink); cursor: pointer; }
@@ -170,6 +172,13 @@
       <input type="number" id="height_mm" min="100" max="20000" step="10" aria-label="Height in mm"></div>
     <button type="button" id="fit">Fit height to the target's format</button>
     <div class="hint" id="fitmsg"></div>
+  </div>
+  <div class="ctl">
+    <label for="dpi">Resolution</label>
+    <div class="dpi"><select id="dpi"></select>
+      <input type="number" id="dpi_custom" step="1" aria-label="Custom resolution in dpi" hidden></div>
+    <div class="hint" id="dpihint"></div>
+    <div class="hint note" id="dpinote"></div>
     <div class="hint" id="layout"></div>
     <div class="hint note" id="sizenote"></div>
   </div>
@@ -352,7 +361,10 @@ function renderValues() {
     seed: num("seed"),
   };
 }
-function wallpaperValues() { return {width_mm: num("width_mm"), height_mm: num("height_mm")}; }
+function dpiValue() { return $("dpi").value === "custom" ? num("dpi_custom") : num("dpi"); }
+function wallpaperValues() {
+  return {width_mm: num("width_mm"), height_mm: num("height_mm"), dpi: dpiValue()};
+}
 function filterValues() {
   const v = {dedupe_enabled: $("dedupe_enabled").checked};
   for (const k of FILTERS) v[k] = num(k);
@@ -416,9 +428,36 @@ function showZoom() {
 
 function showLayout(l) {
   $("layout").innerHTML = l.lines.map(esc).join("<br>");
+  showSharpness(l);
   $("sizenote").innerHTML = l.needs_prepare
-    ? "This size needs tiles of another pixel size: the preview already shows it; " +
+    ? "This size or resolution needs tiles of another pixel size: the preview already shows it; " +
       "<b>Save and apply</b> re-cuts them (prepare + index) before the render."
+    : "";
+}
+
+// The offered resolutions, each labelled with the pixel count it gives at the
+// current size, and "Custom…" with a number field for any other value in range.
+// A saved value that is not offered opens as a custom one.
+function showDpiChoices() {
+  const sel = $("dpi"), saved = state.wallpaper.dpi;
+  const keep = sel.value || (state.dpi_choices.includes(saved) ? String(saved) : "custom");
+  const mp = (d) => (num("width_mm") / 25.4 * d) * (num("height_mm") / 25.4 * d) / 1e6;
+  sel.innerHTML = state.dpi_choices.map((d) =>
+    `<option value="${d}">${d} dpi · ${fmt(mp(d), 0)} MP${d === saved ? " (saved)" : ""}</option>`
+  ).join("") + `<option value="custom">Custom… (${state.dpi_range.join("–")} dpi)</option>`;
+  sel.value = keep;
+  $("dpi_custom").hidden = keep !== "custom";
+}
+
+// Tiles larger than a film's picture area (black bars cropped) are upscaled from it.
+function showSharpness(l) {
+  $("dpihint").textContent = (l.sharp_dpi
+    ? `The film frames give sharp tiles up to ${l.sharp_dpi} dpi. ` : "") +
+    "72–100 dpi suit screens and walls seen from afar, 150 dpi a print seen up close.";
+  $("dpinote").innerHTML = l.upscaled.length
+    ? `At ${dpiValue()} dpi the tiles are upscaled from the film frames (` +
+      l.upscaled.map((u) => `${esc(u.film)} ${fmt(u.factor, 2)}×`).join(", ") +
+      ") and look soft in print."
     : "";
 }
 
@@ -449,7 +488,7 @@ function fitToTarget() {
   const t = targetAspect();
   if (!t) return;
   set("height_mm", Math.round(num("width_mm") / t / 10) * 10);
-  showFit(); updateMatch();
+  showDpiChoices(); showFit(); updateMatch();
 }
 
 function showImage() {
@@ -514,6 +553,9 @@ async function init() {
   $("cfgpath").textContent = state.config;
   set("width_mm", state.wallpaper.width_mm);
   set("height_mm", state.wallpaper.height_mm);
+  $("dpi_custom").min = state.dpi_range[0]; $("dpi_custom").max = state.dpi_range[1];
+  $("dpi_custom").value = state.wallpaper.dpi;
+  showDpiChoices();
   showLayout(state.layout);
   target = state.targets.includes(state.render.target) ? state.render.target : state.targets[0] ?? null;
   showTargets();
@@ -529,7 +571,14 @@ async function init() {
   for (const k of RENDER) if (k !== "seed") pair(k, updateMatch);
   $("seed").addEventListener("input", updateMatch);
   setupUpload();
-  for (const k of ["width_mm", "height_mm"]) $(k).addEventListener("input", () => { showFit(); updateMatch(); });
+  const sizeChanged = () => { showDpiChoices(); showFit(); updateMatch(); };
+  for (const k of ["width_mm", "height_mm"]) $(k).addEventListener("input", sizeChanged);
+  $("dpi").addEventListener("change", () => { showDpiChoices(); updateMatch(); });
+  $("dpi_custom").addEventListener("input", updateMatch);
+  markSaved();
+  window.addEventListener("beforeunload", (e) => {
+    if (unsaved()) { e.preventDefault(); e.returnValue = ""; }  // the browser asks
+  });
   $("fit").addEventListener("click", fitToTarget);
   $("img").addEventListener("click", () => {
     if (!result) return;
@@ -685,13 +734,23 @@ function setupUpload() {
   });
 }
 
+// What config.yaml holds as far as the page knows, to warn before it is closed
+// with changes that were neither saved nor applied.
+let savedValues = null;
+function pageValues() {
+  return JSON.stringify({render: renderValues(), filters: filterValues(), wallpaper: wallpaperValues()});
+}
+function markSaved() { savedValues = pageValues(); }
+function unsaved() { return savedValues !== null && pageValues() !== savedValues; }
+
 async function save() {
   $("save").disabled = true;
   try {
     const res = await api("/api/save", {render: renderValues(), filters: filterValues(),
                                         wallpaper: wallpaperValues()});
     state.saved_target = target;
-    showTargets();
+    state.wallpaper.dpi = dpiValue();
+    showTargets(); showDpiChoices(); markSaved();
     const next = res.needs_prepare || res.needs_prepare_size
       ? "<b>Save and apply</b> re-cuts the tiles (prepare + index), then renders."
       : "<b>Save and apply</b> renders them.";
@@ -714,7 +773,8 @@ async function apply(confirm) {
                                          wallpaper: wallpaperValues(), confirm});
     if (res.confirm) { askConfirm(res); return; }
     state.saved_target = target;
-    showTargets();
+    state.wallpaper.dpi = dpiValue();
+    showTargets(); showDpiChoices(); markSaved();
     $("savemsg").textContent = res.saved.changed.length ? `Saved ${res.saved.changed.length} value(s).` : "";
     job = res.job;
     showJob();
