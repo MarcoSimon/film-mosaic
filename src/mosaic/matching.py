@@ -73,6 +73,19 @@ def delta_e(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return np.linalg.norm(a - b, axis=-1).mean(axis=-1)
 
 
+def best_delta(
+    cells: np.ndarray, tiles: np.ndarray, nearest: np.ndarray | None = None
+) -> np.ndarray:
+    """ΔE of the best tile for every cell (n, g*g*3), ignoring the repetition rules.
+
+    The best tile is the nearest in feature space, as ``assign`` picks it first;
+    ``nearest`` passes those positions when they are known already.
+    """
+    if nearest is None:
+        _, nearest = cKDTree(tiles).query(cells, k=1, workers=-1)
+    return delta_e(cells, tiles[nearest])
+
+
 @dataclass
 class Assignment:
     tiles: np.ndarray  # (rows, cols) tile index
@@ -131,7 +144,7 @@ def assign(
     dist, cand = tree.query(flat, k=k, workers=-1)
     if k == 1:
         dist, cand = dist[:, None], cand[:, None]
-    best = delta_e(flat, index.features[cand[:, 0]]).reshape(rows, cols)
+    best = best_delta(flat, index.features, cand[:, 0]).reshape(rows, cols)
 
     limit = effective_max_uses(max_uses, rows * cols, n)
     uses = np.zeros(n, dtype=np.int32)

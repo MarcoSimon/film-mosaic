@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 from collections import Counter
+from collections.abc import Iterable
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -62,18 +63,28 @@ def max_tile_size(crop: tuple[int, ...] | list[int], aspect: float) -> tuple[int
 def detect_crop(
     frames: list[Path], luma_threshold: float, margin: int, active_share: float = 0.05
 ) -> tuple[int, int, int, int]:
-    """Find the picture area inside black bars, as (x, y, w, h).
+    """Find the picture area inside black bars of frame files, as (x, y, w, h)."""
+
+    def grey(path: Path) -> np.ndarray:
+        with Image.open(path) as im:
+            return np.asarray(im.convert("L"), dtype=np.float32)
+
+    return detect_crop_grey((grey(p) for p in frames), luma_threshold, margin, active_share)
+
+
+def detect_crop_grey(
+    frames: Iterable[np.ndarray], luma_threshold: float, margin: int, active_share: float = 0.05
+) -> tuple[int, int, int, int]:
+    """Find the picture area inside black bars of greyscale frames, as (x, y, w, h).
 
     A row/column counts as picture if its mean brightness exceeds the threshold
     in at least ``active_share`` of the sampled frames. Bars stay dark in every
     frame, while even a dark film has enough bright frames to light up its rows.
     """
-    if not frames:
-        raise ValueError("no frames to analyse")
     row_hits = col_hits = None
-    for path in frames:
-        with Image.open(path) as im:
-            g = np.asarray(im.convert("L"), dtype=np.float32)
+    count = 0
+    for g in frames:
+        count += 1
         r = g.mean(axis=1) > luma_threshold
         c = g.mean(axis=0) > luma_threshold
         if row_hits is None:
@@ -81,7 +92,9 @@ def detect_crop(
         else:
             row_hits += r
             col_hits += c
-    need = max(1, int(active_share * len(frames)))
+    if row_hits is None or col_hits is None:
+        raise ValueError("no frames to analyse")
+    need = max(1, int(active_share * count))
     rows = np.flatnonzero(row_hits >= need)
     cols = np.flatnonzero(col_hits >= need)
     h, w = len(row_hits), len(col_hits)

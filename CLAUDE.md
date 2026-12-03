@@ -140,6 +140,13 @@ specific to this project and wins wherever the two differ.
 - **The index is per film and fingerprinted** by `tiles.csv`, the grid size and
   the list of tile files present, so deleting a tile by hand and re-running
   `index` drops it.
+- **`scout` reuses, it does not fork.** It samples frames with one ffmpeg seek
+  each (`-ss` before `-i`) and runs them through `prepare.detect_crop_grey`,
+  `imaging.cover`, `prepare.reject_reasons` and `imaging.grid_features`, then
+  compares with `matching.best_delta`, the same best-match `assign` uses. A new
+  filter or feature in `prepare`/`index` reaches it through those functions; do
+  not copy logic into `scout.py`. Sharpness and dedupe are switched off there on
+  purpose: they do not carry over to 160 px samples.
 - **Heatmap labels say `dE`, not `ΔE`:** Pillow's built-in font has no Δ or ≥
   glyph. Terminal output keeps `ΔE`.
 
