@@ -76,7 +76,9 @@ The page also says up to which resolution the films give sharp tiles: a tile
 larger than a film's picture area (black bars cropped, from `meta.json`) is
 upscaled from it and looks soft in print, and the page names the films and by how
 much. `prepare` prints the same warning. Closing or reloading the page with
-changes that were neither saved nor applied asks first.
+changes that were neither saved nor applied asks first. Stopping the server with
+Ctrl-C does not: it cannot know what the page has not saved yet, so save before
+you stop it.
 
 Clicking the preview enlarges it in the page: a click zooms to full size, ← and →
 switch between preview and heatmaps, Esc closes. The sidebar shows the active target image; clicking it opens a gallery
