@@ -44,6 +44,7 @@ uv run mosaic extract                   # 1: frames of every film in `sources`
 uv run mosaic prepare                   # 2: crop bars, cut tiles, filter, dedupe
 uv run mosaic index                     # 3: colour index, only films that changed
 uv run mosaic coverage                  #    which target colours the library lacks
+uv run mosaic scout FILM...             #    which of them a film would add, before extract
 uv run mosaic render                    # 4: everything in output/
 uv run mosaic ui                        #    tune the settings with a live preview
 ```
@@ -135,6 +136,47 @@ uv run mosaic render --grid 20x12 --out output/test
 `--grid COLSxROWS` renders a small piece of the wallpaper with exactly the real
 tile size, so the same prepared tiles serve both. Run `extract --force` without
 `--max-duration` afterwards for the whole film.
+
+### Choosing a film before adding it
+
+`coverage` names the colour ranges the library lacks ("mid green", "light muted
+blue"). `scout` estimates, within seconds per film, which candidate would supply
+them, without extracting anything:
+
+```sh
+uv run mosaic scout ~/Movies/candidate1.mp4 ~/Movies/candidate2.mkv --range green --range blue
+```
+
+```
+candidate1.mp4   183 of 200 samples usable · 1:52 h · 9 s · gain 2,410
+    mid green                    212 of 348   poorly covered cells improved   mean ΔE  31 →  14
+    light muted blue              12 of 22    poorly covered cells improved   mean ΔE  24 →  21
+candidate2.mkv   …
+```
+
+It samples 200 frames evenly over each film (`--samples`), leaving out at least
+the first 2 and the last 8 minutes for titles and credits (`--skip-start`,
+`--skip-end`, or the film's own `skip_start_s`/`skip_end_s` if it is listed in
+`sources`). It treats them like tiles: the same black-bar detection, crop and
+filters as `prepare`, the same colour features as `index`. For every cell of the
+target it then compares the library's best tile with the best of library plus
+samples. A cell counts as improved when it is poorly covered (ΔE above
+`coverage.bad_delta_e`) and gets at least 5 ΔE better. The films are ranked by
+that gain, over the ranges named with `--range` (a word of the range's name;
+repeatable) or over all of them. `--sheet` saves the samples that help the most
+to `output/scout/<film>.jpg`, to see *what* in the film it is; `--deinterlace` is
+for TV recordings. The film does not need to be in `config.yaml`, and nothing is
+written to `work/`.
+
+It is an estimate, and meant as one:
+
+- `extract` picks scene changes, `scout` even time steps: both cover the film,
+  but the counts differ.
+- The samples are small, so the sharpness filter and dedupe are left out.
+- It is the *best possible* match, like `coverage_library.jpg`. What the
+  repetition rules leave of it in the mosaic is not part of it.
+- A sample stands for a scene: "212 cells improved" means the film has these
+  colours, not that it adds 212 tiles.
 
 ### Adding a film
 

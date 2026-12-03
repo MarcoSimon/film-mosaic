@@ -111,6 +111,51 @@ def cmd_render(cfg: Config, args: argparse.Namespace) -> None:
         analyse(target, layout, a, cfg["coverage"], out)
 
 
+def cmd_scout(cfg: Config, args: argparse.Namespace) -> None:
+    import numpy as np
+
+    from .index import index_path, load_index
+    from .matching import best_delta, load_target
+    from .scout import NO_LIBRARY_DELTA_E, contact_sheet, report, scout_film
+
+    layout = cfg.layout(args.grid)
+    grid = int(cfg["index"]["grid"])
+    path = _target(cfg, args.target)
+    target = load_target(path, layout, grid, cfg.target_crop(path))
+    flat = target.features.reshape(-1, target.features.shape[-1])
+    if any(index_path(cfg, s.slug).exists() for s in cfg.mosaic_sources()):
+        index = load_index(cfg)
+        library_best = best_delta(flat, index.features)
+        print(f"library        {len(index)} tiles; target {path.name}")
+    else:  # the first film: compared with nothing
+        library_best = np.full(len(flat), NO_LIBRARY_DELTA_E)
+        print(f"library        empty; target {path.name}")
+    results = []
+    for video in args.videos:
+        video = Path(video).expanduser()
+        if not video.is_file():
+            print(f"{video}: not found, skipped")
+            continue
+        results.append(
+            scout_film(cfg, video, layout, target, library_best, args.samples,
+                       (args.skip_start, args.skip_end), args.deinterlace, args.range)
+        )  # fmt: skip
+    print()
+    print(report(results, args.samples, args.range, args.top))
+    print(
+        "\nAn estimate: even time steps instead of scene changes, no sharpness filter or dedupe,\n"
+        "and the best possible match like coverage_library.jpg, before the repetition rules."
+    )
+    if args.sheet:
+        out = (cfg.resolve(args.out) if args.out else cfg.output_dir) / "scout"
+        out.mkdir(parents=True, exist_ok=True)
+        for r in results:
+            sheet = contact_sheet(r)
+            if sheet is not None:
+                sheet.save(out / f"{r.path.stem}.jpg", quality=88)
+                print(f"sheet          {out / (r.path.stem + '.jpg')}")
+
+
 def cmd_ui(cfg: Config, args: argparse.Namespace) -> None:
     from .ui import serve
 
@@ -168,6 +213,28 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--keep-raw", action="store_true", help="keep the raw canvas in the work dir")
     sp.add_argument("--no-coverage", action="store_true", help="skip the coverage analysis")
     sp.set_defaults(func=cmd_render)
+
+    sp = sub.add_parser(
+        "scout", help="estimate which missing colours a film would add, before extracting it"
+    )
+    sp.add_argument("videos", nargs="+", help="video files; they need not be in the config")
+    match_args(sp)
+    sp.add_argument(
+        "--samples", type=int, default=200, help="frames sampled per film (default: %(default)s)"
+    )
+    sp.add_argument(
+        "--range",
+        action="append",
+        help="rank only by colour ranges containing this word, e.g. green; repeatable",
+    )
+    sp.add_argument("--skip-start", type=float, help="seconds left out at the start")
+    sp.add_argument("--skip-end", type=float, help="seconds left out at the end")
+    sp.add_argument("--deinterlace", action="store_true", help="for interlaced TV recordings")
+    sp.add_argument("--top", type=int, default=6, help="colour ranges shown per film")
+    sp.add_argument(
+        "--sheet", action="store_true", help="save the most helpful samples to <out>/scout/"
+    )
+    sp.set_defaults(func=cmd_scout)
 
     sp = sub.add_parser("ui", help="local web page to tune the settings with a live preview")
     sp.add_argument("--port", type=int, default=8765, help="(default: %(default)s, 0 = any)")
