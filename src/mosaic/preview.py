@@ -54,6 +54,11 @@ def render_preview(
 
     Every cell gets the same size here; the 0-1 px differences of ``exact`` mode
     and the exact crop of ``crop`` mode only matter at full resolution.
+
+    A preview cell is only some ten pixels wide, so rounding its height to whole
+    pixels changes its aspect by several percent, and that error adds up over
+    every row. The finished image is therefore scaled to the wallpaper's own
+    aspect at the end, which shifts each cell by a fraction of a pixel.
     """
     cw, ch = thumbs.size
     canvas = np.empty((layout.rows * ch, layout.cols * cw, 3), dtype=np.uint8)
@@ -70,4 +75,7 @@ def render_preview(
         img = img.crop(
             (x0, y0, x0 + round(layout.width_px * sx), y0 + round(layout.height_px * sy))
         )
+    height = max(1, round(img.width * layout.height_px / layout.width_px))
+    if height != img.height:
+        img = img.resize((img.width, height), Image.Resampling.BILINEAR)
     return img

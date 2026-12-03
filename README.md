@@ -284,7 +284,7 @@ memory-mapped file and written by libvips, so memory stays around 1 GB at 349 MP
 | `preview.jpg` | Downscaled preview |
 | `proof.tif`, `proof.pdf` | A3 crop at full resolution for a test print; the PDF prints at exact size at 100 % |
 | `placement.csv` | Per cell: position in mm, strip, film, timestamp, tile file, colour error |
-| `coverage_library.jpg` | Heatmap: colour error of the *best* tile per cell, ignoring repetition rules: what the library lacks |
+| `coverage_library.jpg` | Heatmap: colour error of the *best* tile per cell, ignoring repetition rules: what the library lacks. Cut to the wallpaper like the print, so in `crop` mode the border cells show only in part |
 | `coverage_mosaic.jpg` | Heatmap: colour error of the tile actually used |
 | `coverage_gaps.png`, `coverage.csv` | Poorly covered cells grouped into named colour ranges: what kind of footage to add |
 
