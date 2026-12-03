@@ -759,3 +759,93 @@ def test_an_unreadable_config_or_library_does_not_break_the_page(server, project
     index.write_bytes(saved)  # e.g. index run again
     assert session.refresh() is True and session.broken is None
     assert call(base + "/api/match", MATCH)[0] == 200
+
+
+def test_match_cuts_the_target_where_the_crop_says(server):
+    base, session = server
+    status, body = call(base + "/api/match", MATCH)
+    full = json.loads(body)
+    t = full["target"]
+    assert t["name"] == "target.jpg" and t["size"] == [300, 200]
+    assert t["crop"] == {"center": [0.5, 0.5], "zoom": 1.0} and t["max_zoom"] > 2
+    assert full["layout"]["grid_aspect"] == pytest.approx(
+        session.layout.grid_w_px / session.layout.grid_h_px
+    )
+    assert full["layout"]["print"] == [0, 0, 1, 1]
+
+    corner = {**MATCH, "crop": {"center": [0, 0], "zoom": 2}}
+    status, body = call(base + "/api/match", corner)
+    zoomed = json.loads(body)
+    assert status == 200 and zoomed["target"]["box"][:2] == [0, 0]
+    assert zoomed["target"]["box"][2] == pytest.approx(0.5, abs=0.01)
+    # The crop is part of the caches' keys: another crop, another target and match.
+    assert zoomed["summary"]["best_mean"] != full["summary"]["best_mean"]
+    assert len(session._targets) == 2
+    # Beyond the limit the zoom is capped, not refused.
+    status, body = call(base + "/api/match", {**MATCH, "crop": {"center": [0.5, 0.5], "zoom": 99}})
+    assert json.loads(body)["target"]["crop"]["zoom"] == t["max_zoom"]
+
+    for crop in ({"zoom": 0.5}, {"center": [2, 0]}, {"zoom": 2, "x": 1}, "middle"):
+        status, body = call(base + "/api/match", {**MATCH, "crop": crop})
+        assert status == 400, crop
+
+
+def test_saving_crops_writes_them_per_target(server, project):
+    base, session = server
+    name = upload(base, png("red"), "red.v2.png")[1]["name"]
+    assert session.state()["target_crops"] == {}
+    call(base + "/api/save", values(session))  # the other values, written once
+    crops = {"target.jpg": {"center": [0.3, 0.5], "zoom": 1.5},
+             name: {"center": [0.5, 0.5], "zoom": 2}, "gone.jpg": {"zoom": 3}}  # fmt: skip
+    status, body = call(base + "/api/save", {**values(session), "crops": crops})
+    assert status == 200
+    assert sorted(json.loads(body)["changed"]) == [
+        f"render.target_crops.{name}",
+        "render.target_crops.target.jpg",
+    ]
+    text = (project / "config.yaml").read_text(encoding="utf-8")
+    assert "# a number | null = unlimited" in text and "gone.jpg" not in text
+    assert session.state()["target_crops"] == {
+        "target.jpg": {"center": [0.3, 0.5], "zoom": 1.5},
+        name: {"center": [0.5, 0.5], "zoom": 2.0},
+    }
+    # The CLI reads the same crop for the target it renders.
+    cfg = Config.load(project / "config.yaml")
+    assert cfg.target_crop(project / "targets" / "target.jpg").zoom == 1.5
+
+    # A target the request leaves out, or sends as null, is centred again.
+    status, body = call(base + "/api/save", {**values(session), "crops": {name: None}})
+    assert sorted(json.loads(body)["changed"]) == [
+        f"render.target_crops.{name}",
+        "render.target_crops.target.jpg",
+    ]
+    assert session.state()["target_crops"] == {}
+    # Without crops, a save leaves them alone.
+    call(base + "/api/save", {**values(session), "crops": {name: {"zoom": 2}}})
+    call(base + "/api/save", values(session))
+    assert list(session.state()["target_crops"]) == [name]
+    status, body = call(base + "/api/save", {**values(session), "crops": {name: {"zoom": 0}}})
+    assert status == 400 and b"zoom" in body
+
+
+def test_deleting_a_target_drops_its_crop(server, project, trash):
+    base, session = server
+    name = upload(base, png("red"), "red.png")[1]["name"]
+    call(base + "/api/save", {**values(session), "crops": {name: {"zoom": 2}}})
+    assert name in session.state()["target_crops"]
+    status, _ = call(base + "/api/targets/delete", {"name": name})
+    assert status == 200 and session.state()["target_crops"] == {}
+    assert name not in (project / "config.yaml").read_text(encoding="utf-8")
+    # A new upload under the freed name starts centred.
+    assert upload(base, png("blue"), "red.png")[1]["name"] == name
+    assert session.state()["target_crops"] == {}
+
+
+def test_the_command_line_uses_the_saved_crop(project, capsys):
+    from mosaic.cli import main
+
+    with (project / "config.yaml").open("a", encoding="utf-8") as fh:
+        fh.write("  target_crops:\n    target.jpg: {center: [0.2, 0.5], zoom: 2}\n")
+    main(["-c", str(project / "config.yaml"), "coverage", "--out", str(project / "cov")])
+    assert "target crop    centre 0.20, 0.50, zoom 2.00" in capsys.readouterr().out
+    assert (project / "cov" / "coverage_library.jpg").exists()

@@ -58,6 +58,7 @@ DEFAULTS: dict[str, Any] = {
     "index": {"grid": 3},
     "render": {
         "target": None,
+        "target_crops": {},
         "max_uses_per_tile": 8,
         "min_distance_cells": 4,
         "candidates": 64,
@@ -233,6 +234,59 @@ def shrink_layout(full: Layout, cols: int, rows: int) -> Layout:
 
 
 @dataclass(frozen=True)
+class TargetCrop:
+    """Which part of a target image becomes the mosaic.
+
+    The centre in fractions of the image and the zoom relative to the largest
+    crop of the grid's aspect that fits, so a crop survives another wallpaper
+    size or aspect: the subject stays in the middle, the frame takes the new shape.
+    """
+
+    cx: float = 0.5
+    cy: float = 0.5
+    zoom: float = 1.0
+
+    @property
+    def is_default(self) -> bool:
+        return (self.cx, self.cy, self.zoom) == (0.5, 0.5, 1.0)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"center": [self.cx, self.cy], "zoom": self.zoom}
+
+    @classmethod
+    def parse(cls, value: Any, name: str) -> TargetCrop:
+        """A crop as config.yaml or a request holds it: ``{center: [x, y], zoom: z}``.
+
+        Raises ValueError naming ``name`` for anything else.
+        """
+        if not isinstance(value, dict):
+            raise ValueError(f"crop of {name} must be a mapping with center and zoom")
+        unknown = set(value) - {"center", "zoom"}
+        if unknown:
+            raise ValueError(f"crop of {name}: unknown key(s) {', '.join(sorted(unknown))}")
+        center = value.get("center", [0.5, 0.5])
+        zoom = value.get("zoom", 1.0)
+        if (
+            not isinstance(center, (list, tuple))
+            or len(center) != 2
+            or not all(_is_number(v) and 0 <= v <= 1 for v in center)
+        ):
+            raise ValueError(f"crop of {name}: center must be two numbers from 0 to 1")
+        if not _is_number(zoom) or not 1 <= zoom <= MAX_CROP_ZOOM:
+            raise ValueError(f"crop of {name}: zoom must be from 1 to {MAX_CROP_ZOOM:g}")
+        return cls(float(center[0]), float(center[1]), float(zoom))
+
+
+# Far beyond what any target allows: the real limit depends on the image and the
+# grid (``matching.max_zoom``) and is applied when the crop is used.
+MAX_CROP_ZOOM = 100.0
+
+
+def _is_number(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+@dataclass(frozen=True)
 class Source:
     name: str
     slug: str
@@ -338,6 +392,34 @@ class Config:
             raise SystemExit(f"no source matches {only}")
         return out
 
+    @property
+    def target_dir(self) -> Path:
+        """The folder of the target images: that of ``render.target``, else ``targets/``."""
+        current = self.data["render"]["target"]
+        return self.resolve(current).parent if current else self.base_dir / "targets"
+
+    @property
+    def target_crops(self) -> dict[str, TargetCrop]:
+        """The chosen crop of every target in the target folder that has one, by file name."""
+        raw = self.data["render"].get("target_crops") or {}
+        if not isinstance(raw, dict):
+            raise SystemExit("render.target_crops must map a target's file name to its crop")
+        try:
+            return {str(name): TargetCrop.parse(v, str(name)) for name, v in raw.items()}
+        except ValueError as exc:
+            raise SystemExit(f"render.target_crops: {exc}") from exc
+
+    def target_crop(self, path: Path) -> TargetCrop:
+        """The crop of a target image; centred at full size unless the folder's entry says so.
+
+        Only a file in the target folder is looked up, by its name: a target
+        elsewhere (``--target``) has no entry.
+        """
+        path = Path(path).resolve()
+        if path.parent != self.target_dir.resolve():
+            return TargetCrop()
+        return self.target_crops.get(path.name, TargetCrop())
+
     def mosaic_sources(self) -> list[Source]:
         """The sources whose tiles go into the mosaic: every one not switched off."""
         return [src for src in self.sources() if src.enabled]
@@ -440,6 +522,67 @@ def save_sources_enabled(path: str | Path, states: dict[str, bool]) -> list[str]
         mapping["enabled"] = on
         changed.append(f"sources.{slug}.enabled")
     if changed:
+        tmp = path.with_name(path.name + ".tmp")
+        with tmp.open("w", encoding="utf-8") as fh:
+            yaml_rt.dump(doc, fh)
+        tmp.replace(path)
+    return changed
+
+
+def save_target_crops(path: str | Path, crops: dict[str, TargetCrop | None]) -> list[str]:
+    """Set or remove the crop of target images in a YAML config, keeping its comments.
+
+    ``crops`` maps a target's file name to its crop; None or the centred full-size
+    crop removes the entry, which means the same. File names hold dots, so they
+    cannot go through the dotted keys of ``save_values``. An entry is written in
+    flow style, one line per target. Returns ``render.target_crops.<name>`` for
+    every entry that changed.
+    """
+    from ruamel.yaml import YAML
+    from ruamel.yaml.comments import CommentedMap, CommentedSeq
+
+    yaml_rt = YAML()
+    yaml_rt.preserve_quotes = True
+    yaml_rt.indent(mapping=2, sequence=4, offset=2)
+    path = Path(path)
+    with path.open(encoding="utf-8") as fh:
+        doc = yaml_rt.load(fh)
+    if doc is None:
+        doc = CommentedMap()
+    if not isinstance(doc.get("render"), dict):
+        doc["render"] = CommentedMap()
+    render = doc["render"]
+    entries = render.get("target_crops")
+    if not isinstance(entries, dict):
+        entries = CommentedMap()
+    changed = []
+    for name, crop in crops.items():
+        old = entries.get(name)
+        try:
+            old_crop = TargetCrop.parse(old, name) if old is not None else None
+        except ValueError:
+            old_crop = None  # a broken entry is replaced
+        if crop is not None:  # as precise as the page can place it, and as written
+            crop = TargetCrop(round(crop.cx, 4), round(crop.cy, 4), round(crop.zoom, 3))
+        new = None if crop is None or crop.is_default else crop
+        if old is None and new is None:
+            continue
+        if new is None:
+            del entries[name]
+        elif old_crop != new or old is None:
+            center = CommentedSeq([new.cx, new.cy])
+            center.fa.set_flow_style()
+            entry = CommentedMap(center=center, zoom=new.zoom)
+            entry.fa.set_flow_style()
+            entries[name] = entry
+        else:
+            continue
+        changed.append(f"render.target_crops.{name}")
+    if changed:
+        if entries:
+            render["target_crops"] = entries
+        else:
+            render.pop("target_crops", None)
         tmp = path.with_name(path.name + ".tmp")
         with tmp.open("w", encoding="utf-8") as fh:
             yaml_rt.dump(doc, fh)

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -11,8 +11,8 @@ from PIL import Image
 from scipy.spatial import cKDTree
 from tqdm import tqdm
 
-from .config import Layout
-from .imaging import center_crop_to_aspect, rgb_to_lab
+from .config import Layout, TargetCrop
+from .imaging import crop_box, rgb_to_lab
 from .index import TileIndex
 
 
@@ -21,17 +21,49 @@ class Target:
     image: Image.Image  # cropped to the grid's aspect, original resolution
     grid_rgb: np.ndarray  # (rows, cols, g, g, 3) uint8: what each cell should look like
     features: np.ndarray  # (rows, cols, g*g*3) Lab
+    # Where ``image`` lies in the target file, and the crop that was asked for,
+    # with its zoom limited to ``max_zoom``.
+    size: tuple[int, int] = (0, 0)
+    box: tuple[int, int, int, int] = (0, 0, 0, 0)
+    crop: TargetCrop = field(default_factory=TargetCrop)
+    max_zoom: float = 1.0
 
 
-def load_target(path: Path, layout: Layout, grid: int) -> Target:
+def max_zoom(size: tuple[int, int], layout: Layout, grid: int) -> float:
+    """The largest zoom at which the crop still has a target pixel per sampled point.
+
+    Matching samples the target down to ``cols * grid`` x ``rows * grid`` px; a
+    smaller crop would feed the cells upscaled, blurred target pixels.
+    """
+    aspect = layout.grid_w_px / layout.grid_h_px
+    w, h = size
+    full_w = min(w, h * aspect)
+    return max(1.0, min(full_w / (layout.cols * grid), full_w / aspect / (layout.rows * grid)))
+
+
+def load_target(path: Path, layout: Layout, grid: int, crop: TargetCrop | None = None) -> Target:
+    """The target cut to the grid's aspect where ``crop`` says, centred by default."""
+    crop = crop or TargetCrop()
     with Image.open(path) as im:
-        img = center_crop_to_aspect(im.convert("RGB"), layout.grid_w_px / layout.grid_h_px)
+        im = im.convert("RGB")
+    limit = max_zoom(im.size, layout, grid)
+    crop = replace(crop, zoom=min(crop.zoom, limit))
+    box = crop_box(im.size, layout.grid_w_px / layout.grid_h_px, (crop.cx, crop.cy), crop.zoom)
+    img = im.crop(box)
     img.load()
     rows, cols = layout.rows, layout.cols
     small = np.asarray(img.resize((cols * grid, rows * grid), Image.Resampling.BOX))
     cells = small.reshape(rows, grid, cols, grid, 3).transpose(0, 2, 1, 3, 4)
     feats = rgb_to_lab(cells).reshape(rows, cols, grid * grid * 3).astype(np.float32)
-    return Target(image=img, grid_rgb=np.ascontiguousarray(cells), features=feats)
+    return Target(
+        image=img,
+        grid_rgb=np.ascontiguousarray(cells),
+        features=feats,
+        size=im.size,
+        box=box,
+        crop=crop,
+        max_zoom=limit,
+    )
 
 
 def delta_e(a: np.ndarray, b: np.ndarray) -> np.ndarray:

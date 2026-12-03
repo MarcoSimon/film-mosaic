@@ -88,6 +88,16 @@ specific to this project and wins wherever the two differ.
   it. The page's own saves and jobs update `_seen`, so they never count as
   outside changes. `build_source` writes the index to `*.part.npz` and renames
   it, so a reload never reads one half written; keep any new index write atomic.
+- **The target crop is one function on one path.** `matching.load_target` cuts
+  the target with `imaging.crop_box` (centre and zoom from `config.TargetCrop`)
+  for render, coverage, the preview and the heatmaps alike; `center_crop_to_aspect`
+  stays for tiles. The zoom is capped by `matching.max_zoom` at load time, never
+  refused. Crops live in `render.target_crops` keyed by file name, which has dots,
+  so they are written by `config.save_target_crops`, not `save_values`. The page
+  draws the frame from the `grid_aspect` and `print` of `describe()` with the same
+  formula; a change to `crop_box` has to go into `frameRect` in `ui.html` too. The
+  crop is part of the target and match cache keys, and deleting a target drops its
+  entry.
 - **Deleting a target goes through `send2trash`**, never `unlink`, and refuses
   the target `config.yaml` names. Tests replace `mosaic.ui.send2trash` (fixture
   `trash`): a test run must not fill the real Trash. The target caches are keyed

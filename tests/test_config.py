@@ -2,9 +2,11 @@ import pytest
 
 from mosaic.config import (
     Config,
+    TargetCrop,
     compute_layout,
     parse_aspect,
     save_sources_enabled,
+    save_target_crops,
     shrink_layout,
     slugify,
 )
@@ -102,3 +104,68 @@ def test_save_sources_enabled_keeps_the_rest(tmp_path):
         "sources.b.enabled",
     ]
     assert [s.enabled for s in Config.load(path).sources()] == [False, True]
+
+
+def test_target_crops_are_read_by_file_name_in_the_target_folder(tmp_path):
+    cfg = Config.from_dict(
+        {
+            "render": {
+                "target": "targets/a.jpg",
+                "target_crops": {
+                    "beach.v2.jpg": {"center": [0.5, 0.35], "zoom": 1.6},
+                    "city.png": {"zoom": 2},
+                },
+            }
+        },
+        tmp_path,
+    )
+    assert cfg.target_dir == tmp_path / "targets"
+    assert cfg.target_crop(tmp_path / "targets" / "beach.v2.jpg") == TargetCrop(0.5, 0.35, 1.6)
+    assert cfg.target_crop(tmp_path / "targets" / "city.png") == TargetCrop(0.5, 0.5, 2.0)
+    assert cfg.target_crop(tmp_path / "targets" / "other.jpg") == TargetCrop()
+    # --target elsewhere has no entry, even under the same name.
+    assert cfg.target_crop(tmp_path / "beach.v2.jpg") == TargetCrop()
+    assert Config.from_dict({}, tmp_path).target_dir == tmp_path / "targets"
+
+
+@pytest.mark.parametrize(
+    ("entry", "message"),
+    [
+        ({"zoom": 0.5}, "zoom must be from 1"),
+        ({"zoom": True}, "zoom must be from 1"),
+        ({"center": [0.5, 1.2]}, "center must be two numbers"),
+        ({"center": [0.5]}, "center must be two numbers"),
+        ({"center": "middle"}, "center must be two numbers"),
+        ({"zoom": 1, "rotate": 90}, "unknown key"),
+        ("centre", "must be a mapping"),
+    ],
+)
+def test_a_broken_target_crop_is_refused(tmp_path, entry, message):
+    cfg = Config.from_dict({"render": {"target_crops": {"a.jpg": entry}}}, tmp_path)
+    with pytest.raises(SystemExit, match=message):
+        cfg.target_crop(tmp_path / "targets" / "a.jpg")
+
+
+def test_save_target_crops_keeps_comments_and_dotted_names(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        "render:\n  target: targets/a.jpg   # keep me\n  tint: 0.15\n",
+        encoding="utf-8",
+    )
+    changed = save_target_crops(
+        path, {"beach.v2.jpg": TargetCrop(0.25, 0.4, 1.5), "a.jpg": None, "b.jpg": TargetCrop()}
+    )
+    assert changed == ["render.target_crops.beach.v2.jpg"]
+    text = path.read_text(encoding="utf-8")
+    assert "# keep me" in text
+    assert "beach.v2.jpg: {center: [0.25, 0.4], zoom: 1.5}" in text
+    assert Config.load(path).target_crops == {"beach.v2.jpg": TargetCrop(0.25, 0.4, 1.5)}
+
+    # The same values again change nothing; rounding to what is written is no change.
+    assert save_target_crops(path, {"beach.v2.jpg": TargetCrop(0.250001, 0.4, 1.5)}) == []
+    # Centred at full size, or None, removes the entry, and the empty mapping with it.
+    assert save_target_crops(path, {"beach.v2.jpg": TargetCrop()}) == [
+        "render.target_crops.beach.v2.jpg"
+    ]
+    text = path.read_text(encoding="utf-8")
+    assert "target_crops" not in text and "# keep me" in text

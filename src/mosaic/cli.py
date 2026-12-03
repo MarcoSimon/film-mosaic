@@ -70,7 +70,11 @@ def _match(cfg: Config, args: argparse.Namespace):
     layout = cfg.layout(args.grid)
     print(describe_layout(layout))
     index = load_index(cfg, (layout.tile_w_px, layout.tile_h_px))
-    target = load_target(_target(cfg, args.target), layout, index.grid)
+    path = _target(cfg, args.target)
+    target = load_target(path, layout, index.grid, cfg.target_crop(path))
+    if not target.crop.is_default:
+        c = target.crop
+        print(f"target crop    centre {c.cx:.2f}, {c.cy:.2f}, zoom {c.zoom:.2f}")
     r = cfg["render"]
     a = assign(
         target,
