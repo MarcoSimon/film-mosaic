@@ -2,7 +2,7 @@ import numpy as np
 from PIL import Image
 
 from mosaic.config import DEFAULTS
-from mosaic.prepare import classify, dedupe, detect_crop, measure, upscale_factor
+from mosaic.prepare import classify, dedupe, detect_crop, max_tile_size, measure, upscale_factor
 
 FILTERS = DEFAULTS["prepare"]["filters"]
 
@@ -49,3 +49,8 @@ def test_upscale_factor_uses_the_centre_crop_to_the_tile_aspect():
     assert upscale_factor(scope, (471, 265)) == 0.5
     assert round(upscale_factor(scope, (1413, 795)), 2) == 1.5
     assert upscale_factor((0, 0, 640, 640), (320, 180)) == 0.5  # square: width limits
+
+
+def test_max_tile_size_is_the_centre_crop_of_the_picture_area():
+    assert max_tile_size((0, 95, 1280, 530), 16 / 9) == (942, 530)  # height limits
+    assert max_tile_size((0, 0, 640, 640), 16 / 9) == (640, 360)  # width limits

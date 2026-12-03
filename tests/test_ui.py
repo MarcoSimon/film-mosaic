@@ -141,6 +141,8 @@ def test_filters_recount_from_tiles_csv(server):
     assert status == 200 and not res["needs_prepare"]
     (film,) = res["films"]
     assert film["new"] == film["now"] and film["frames"] == 60
+    assert film["slug"] == "film"
+    assert film["max_tile"] == [160, 90]  # the 160 x 90 picture area at 16:9
 
     status, body = call(base + "/api/filters", {**current, "min_mean_luma": 255})
     res = json.loads(body)
@@ -437,10 +439,12 @@ def test_resolution_beyond_the_film_frames_is_flagged(server):
     base, session = server
     layout = session.state()["layout"]
     assert layout["upscaled"] == [] and 70 < layout["sharp_dpi"] < 90
+    assert layout["film_dpi"] == {"film": layout["sharp_dpi"]}  # the one film sets the limit
     size = {"width_mm": 300, "height_mm": 200}
     for dpi, upscaled in ((layout["sharp_dpi"], False), (120, True)):
         res = json.loads(call(base + "/api/match", {**MATCH, "wallpaper": {**size, "dpi": dpi}})[1])
         assert bool(res["layout"]["upscaled"]) == upscaled, dpi
+        assert res["layout"]["film_dpi"] == {"film": res["layout"]["sharp_dpi"]}
     assert res["layout"]["upscaled"][0]["film"] == "Film"
     assert res["layout"]["upscaled"][0]["factor"] > 1.4
 
