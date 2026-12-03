@@ -140,8 +140,12 @@ detection gets it wrong.
 ### Leaving a film out
 
 One library can serve several wallpapers: a children's room without the horror
-films, a mosaic of nothing but home videos. Untick a film under *Sources* in the
-settings page and the preview leaves it out at once; **Save** writes
+films, a mosaic of nothing but home videos. In the settings page, *Sources →
+Films* sums up how many films are in the mosaic; **Choose …** opens a panel
+above the preview with every film, a search field and All/None buttons that act
+on the films the search shows. Each film says how many of its tiles the current
+mosaic uses and in how many cells, which points out the films that add little.
+The preview leaves a switched-off film out at once; **Save** writes
 `enabled: false` to its entry in `config.yaml`, so `mosaic render` and
 `mosaic coverage` leave it out too:
 

@@ -495,6 +495,14 @@ class Session:
             self._subsets[films] = (part, ids)
         return self._subsets[films]
 
+    def film_use(self, a: Assignment) -> dict[str, dict[str, int]]:
+        """Per source, the distinct tiles an assignment uses and the cells they fill."""
+        slugs = np.array(self.index.slugs, dtype=object)
+        chosen = a.tiles.reshape(-1)
+        cells = Counter(slugs[chosen].tolist())
+        tiles = Counter(slugs[np.unique(chosen)].tolist())
+        return {slug: {"tiles": tiles[slug], "cells": n} for slug, n in cells.items()}
+
     # ------------------------------------------------------------------- photos
 
     def photos_state(self) -> dict[str, Any]:
@@ -596,6 +604,7 @@ class Session:
             groups = coverage.gaps(target, a.best_delta, bad)[: int(ccfg["top_gaps"])]
             uses = a.uses()
             total = a.delta.size
+            used = self.film_use(a)
             return {
                 "version": self.version,
                 "layout": self.describe(layout, films),
@@ -617,6 +626,8 @@ class Session:
                     "seconds_match": round(t1 - t0, 2),
                     "seconds_preview": round(t2 - t1, 2),
                 },
+                # Per source: how many of its tiles the mosaic places, in how many cells.
+                "films": used,
                 "gaps": [
                     {
                         "name": n,

@@ -103,7 +103,10 @@ specific to this project and wins wherever the two differ.
   films live: `Session.mosaic` cuts a subset (`TileIndex.subset`), `assign` runs
   on it and its tile numbers are mapped back to the full index, where the
   thumbnails are kept; the last match is keyed by the set of films. A film
-  switch therefore needs no reload. Unlike the films, the photo switch is still
+  switch therefore needs no reload. The page keeps the choice in its own
+  `filmOn` and shows it in a panel built for a hundred films (search,
+  All/None on the shown ones, per-film use from `match`'s `films`); the panel
+  is rebuilt only on open, search and All/None, so a click keeps focus. Unlike the films, the photo switch is still
   not live, because the photos are only cut when switched on.
   `config.save_sources_enabled` writes the switch, again with ruamel.yaml.
 - **libvips stores resolution in pixels per mm**, not dpi (`render.open_canvas`

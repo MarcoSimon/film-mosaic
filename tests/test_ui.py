@@ -621,9 +621,15 @@ def test_a_film_switched_off_leaves_the_preview_at_once(films):
     assert status == 200 and json.loads(body)["summary"]["library"] == 2 * per_film
     assert used_films(session) == {"film", "second"}
 
+    use = json.loads(body)["films"]
+    assert sum(u["cells"] for u in use.values()) == session.layout.cells
+    assert use["film"]["tiles"] == len({i for i in session._last[1].tiles.reshape(-1)
+                                        if session.index.slugs[i] == "film"})  # fmt: skip
+
     status, body = call(base + "/api/match", {**MATCH, "films": {"second": False}})
-    assert status == 200 and json.loads(body)["summary"]["library"] == per_film
-    assert used_films(session) == {"film"}
+    res = json.loads(body)
+    assert status == 200 and res["summary"]["library"] == per_film
+    assert used_films(session) == {"film"} and list(res["films"]) == ["film"]
     status, body = call(base + "/api/match", {**MATCH, "films": {"film": False, "second": True}})
     assert status == 200 and used_films(session) == {"second"}
     # Nothing was saved, and the library was not reloaded for it.

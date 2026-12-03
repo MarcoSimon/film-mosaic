@@ -37,8 +37,18 @@
   .dpi { display: flex; gap: 6px; }
   .dpi select { flex: 1; width: auto; }
   .check { font-weight: 400; display: inline-flex; gap: 5px; align-items: center; }
-  .films { display: flex; flex-direction: column; gap: 3px; margin: 4px 0; }
-  .films .check { font-size: 13px; }
+  .filmsbtn { width: 100%; display: flex; justify-content: space-between; gap: 8px; text-align: left; }
+  .filmsbtn span { color: var(--accent); flex: none; }
+  .ftools { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; flex-wrap: wrap; }
+  .ftools input[type=search] { flex: 1; min-width: 160px; }
+  .fgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 4px 14px;
+           max-height: 50vh; overflow-y: auto; }
+  .fgrid label { display: flex; gap: 7px; align-items: flex-start; font-weight: 400; min-width: 0;
+                 padding: 4px 5px; border-radius: 5px; }
+  .fgrid label:hover { background: var(--bg); }
+  .fgrid input { margin-top: 2px; }
+  .fgrid .txt { display: flex; flex-direction: column; min-width: 0; }
+  .fgrid .name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   button { font: inherit; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line);
            background: var(--bg); color: var(--ink); cursor: pointer; }
   button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
@@ -188,7 +198,7 @@
   <h2>Sources</h2>
   <div class="ctl">
     <label>Films</label>
-    <div class="films" id="films"></div>
+    <button type="button" class="filmsbtn" id="filmsopen" title="Choose the films in the mosaic"></button>
     <div class="hint" id="filmshint"></div>
   </div>
   <div class="ctl">
@@ -299,6 +309,14 @@
     <div id="trashmsg"></div>
     <div class="ggrid" id="ggrid"></div>
   </section>
+  <section class="gallery" id="filmpanel" hidden>
+    <div class="ghead"><h3>Films</h3><span class="small muted" id="filmcount"></span>
+      <button type="button" id="fclose">Close</button></div>
+    <div class="ftools"><input type="search" id="filmsearch" placeholder="Search films" aria-label="Search films">
+      <button type="button" id="fall">All</button><button type="button" id="fnone">None</button></div>
+    <div class="hint note" id="fnote"></div>
+    <div class="fgrid" id="fgrid"></div>
+  </section>
   <div id="err" class="error"></div>
   <div id="libnote" class="note"></div>
   <div class="stats" id="stats"></div>
@@ -398,7 +416,7 @@ const updateMatch = runner(async () => {
   $("busy").classList.add("on");
   try {
     result = await api("/api/match", {...renderValues(), wallpaper: wallpaperValues(), films: filmsValues()});
-    showLayout(result.layout); showMatch();
+    showLayout(result.layout); showMatch(); refreshFilmPanel();
   }
   finally { $("busy").classList.remove("on"); }
 });
@@ -638,7 +656,12 @@ async function init() {
     selectTab(order[i % order.length]); showZoom();
   });
   $("gclose").addEventListener("click", closeGallery);
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeGallery(); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeGallery(); closeFilms(); } });
+  $("filmsopen").addEventListener("click", openFilms);
+  $("fclose").addEventListener("click", closeFilms);
+  $("filmsearch").addEventListener("input", showFilmPanel);
+  $("fall").addEventListener("click", () => setShownFilms(true));
+  $("fnone").addEventListener("click", () => setShownFilms(false));
   $("unlimited").addEventListener("change", () => {
     $("max_uses").disabled = $("max_uses_r").disabled = $("unlimited").checked; updateMatch(); });
   $("reseed").addEventListener("click", () => { set("seed", Math.floor(Math.random() * 1e6)); updateMatch(); });
@@ -733,6 +756,7 @@ function trashLater(name) {
 }
 
 function openGallery() {
+  closeFilms();
   $("gallery").hidden = false;
   window.scrollTo({top: 0, behavior: "smooth"});
 }
@@ -780,9 +804,10 @@ function setupUpload() {
 // with changes that were neither saved nor applied.
 let savedValues = null;
 function photosValues() { return {enabled: $("photos_enabled").checked}; }
-function filmsValues() {
-  return Object.fromEntries([...$("films").querySelectorAll("input")].map((b) => [b.dataset.slug, b.checked]));
-}
+// The films the page puts into the mosaic, by slug; set from config.yaml at
+// start and kept across a library reload, as the page's own state.
+let filmOn = {};
+function filmsValues() { return {...filmOn}; }
 function pageValues() {
   return JSON.stringify({render: renderValues(), filters: filterValues(), wallpaper: wallpaperValues(),
                          photos: photosValues(), films: filmsValues()});
@@ -790,30 +815,103 @@ function pageValues() {
 
 // Every film of the library, switched on or off. A switched-off film keeps its
 // tiles and index, so matching runs on the rest at once; Save writes the choice
-// into config.yaml, where it holds for "mosaic render" too. A reload keeps the
-// boxes as they are on the page.
+// into config.yaml, where it holds for "mosaic render" too. The sidebar only
+// sums it up, so it looks the same with 2 films or 100; the choice is made in a
+// panel above the preview, which stays visible below it.
 function showFilms() {
-  const box = $("films"), now = box.children.length ? filmsValues() : {};
-  box.innerHTML = state.films.map((f) => `<label class="check"><input type="checkbox"
-      data-slug="${esc(f.slug)}" ${(now[f.slug] ?? f.enabled) ? "checked" : ""}> ${esc(f.name)}
-      <span class="muted small">${f.tiles ? `${f.tiles} tiles` : "not indexed yet"}</span></label>`).join("");
-  for (const b of box.querySelectorAll("input")) b.addEventListener("change", filmsChanged);
-  filmsChanged(false);
-}
-function filmsChanged(match = true) {
-  const boxes = [...$("films").querySelectorAll("input")], on = boxes.filter((b) => b.checked);
-  const photos = state.photos.loaded;
-  // The mosaic needs tiles: the last film stays on unless the photos are loaded.
-  for (const b of boxes) b.disabled = b.checked && on.length === 1 && !photos;
-  const off = boxes.length - on.length;
-  $("filmshint").textContent = !boxes.length ? "No films in config.yaml."
-    : off ? `${off} switched off: their tiles stay prepared, the preview leaves them out.`
-    : "Untick a film to leave it out of the mosaic; its tiles stay prepared.";
-  if (match === true) updateMatch();
+  for (const f of state.films) if (!(f.slug in filmOn)) filmOn[f.slug] = f.enabled;
+  for (const slug of Object.keys(filmOn))
+    if (!state.films.some((f) => f.slug === slug)) delete filmOn[slug];
+  showFilmSummary();
+  showFilmPanel();
 }
 
-// The photo folder is fixed in config.yaml; the page only switches it on or off.
-// Matching works on the loaded library, so a switch shows after Save and apply.
+function showFilmSummary() {
+  const on = state.films.filter((f) => filmOn[f.slug]);
+  const tiles = on.reduce((a, f) => a + f.tiles, 0);
+  $("filmsopen").innerHTML = state.films.length
+    ? `<b>${on.length} of ${state.films.length} films · ${tiles.toLocaleString("en")} tiles</b><span>Choose …</span>`
+    : "<b>No films in config.yaml</b>";
+  $("filmsopen").disabled = !state.films.length;
+  const off = state.films.length - on.length;
+  $("filmshint").textContent = off
+    ? `${off} switched off: their tiles stay prepared, the preview leaves them out.`
+    : "Switch films off to leave them out of the mosaic; their tiles stay prepared.";
+}
+
+// The last film in the mosaic cannot be switched off unless the photos are loaded.
+function lastFilm(slug) {
+  return filmOn[slug] && !state.photos.loaded && state.films.filter((f) => filmOn[f.slug]).length === 1;
+}
+
+function filmMatches(f) {
+  const q = $("filmsearch").value.trim().toLowerCase();
+  return !q || f.name.toLowerCase().includes(q);
+}
+
+function filmUse(f) {
+  if (!filmOn[f.slug]) return "off";
+  if (!f.tiles) return "not indexed yet";
+  const u = result && result.films ? result.films[f.slug] : null;
+  if (!u) return result ? `${f.tiles} tiles · none used` : `${f.tiles} tiles`;
+  return `${u.tiles} of ${f.tiles} tiles used · ${u.cells} cells`;
+}
+
+// The panel's list is rebuilt only when it opens, the search changes or All/None
+// is used; a click or a new match result updates it in place, so keyboard focus stays.
+function showFilmPanel() {
+  if ($("filmpanel").hidden) return;
+  const shownFilms = state.films.filter(filmMatches);
+  $("fall").textContent = shownFilms.length < state.films.length ? "All shown" : "All";
+  $("fnone").textContent = shownFilms.length < state.films.length ? "None of these" : "None";
+  $("fgrid").innerHTML = shownFilms.map((f) => `<label title="${esc(f.name)}"><input type="checkbox"
+      data-slug="${esc(f.slug)}"><span class="txt"><span class="name">${esc(f.name)}</span>
+      <span class="use muted small"></span></span></label>`).join("")
+    || '<div class="muted">No film matches the search.</div>';
+  for (const b of $("fgrid").querySelectorAll("input")) b.addEventListener("change", () => {
+    filmOn[b.dataset.slug] = b.checked; $("fnote").textContent = "";
+    showFilmSummary(); refreshFilmPanel(); updateMatch(); });
+  refreshFilmPanel();
+}
+
+function refreshFilmPanel() {
+  if ($("filmpanel").hidden) return;
+  const n = state.films.filter(filmMatches).length;
+  const on = state.films.filter((f) => filmOn[f.slug]).length;
+  $("filmcount").textContent = `${on} of ${state.films.length} in the mosaic` +
+    (n < state.films.length ? ` · ${n} match the search` : "");
+  for (const b of $("fgrid").querySelectorAll("input")) {
+    const f = state.films.find((x) => x.slug === b.dataset.slug);
+    b.checked = !!filmOn[f.slug];
+    b.disabled = lastFilm(f.slug);
+    b.closest("label").querySelector(".use").textContent = filmUse(f);
+  }
+}
+
+function setShownFilms(on) {
+  const shownFilms = state.films.filter(filmMatches);
+  if (!shownFilms.length) return;
+  for (const f of shownFilms) filmOn[f.slug] = on;
+  $("fnote").textContent = "";
+  if (!on && !state.photos.loaded && !state.films.some((f) => filmOn[f.slug] && f.tiles)) {
+    const keep = shownFilms.find((f) => f.tiles) ?? shownFilms[0];
+    filmOn[keep.slug] = true;
+    $("fnote").textContent = `${keep.name} stays on: the mosaic needs tiles.`;
+  }
+  filmsChanged();
+}
+
+function filmsChanged() { showFilms(); updateMatch(); }
+
+function openFilms() {
+  closeGallery();
+  $("filmpanel").hidden = false;
+  showFilmPanel();
+  $("filmsearch").focus();
+  window.scrollTo({top: 0, behavior: "smooth"});
+}
+function closeFilms() { $("filmpanel").hidden = true; $("fnote").textContent = ""; }
+
 function showPhotos() {
   const p = state.photos, on = $("photos_enabled").checked, where = `<code>${esc(p.dir)}</code>`;
   let text = p.count
@@ -826,8 +924,7 @@ function showPhotos() {
 }
 function markSaved() { savedValues = pageValues(); }
 function saveFilms() {
-  const v = filmsValues();
-  for (const f of state.films) f.enabled = v[f.slug] ?? f.enabled;
+  for (const f of state.films) f.enabled = filmOn[f.slug] ?? f.enabled;
 }
 function unsaved() { return savedValues !== null && pageValues() !== savedValues; }
 
