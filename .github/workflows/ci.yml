@@ -6,13 +6,30 @@ on:
 
 jobs:
   test:
-    name: Lint & tests
-    runs-on: ubuntu-latest
+    name: Lint & tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Linux runs the system libvips (apt), as on a Linux desktop; Windows takes
+        # it from the pyvips-binary wheel that pyproject.toml pulls in there. macOS
+        # uses that wheel too: `brew install vips` alone takes several minutes.
+        include:
+          - os: ubuntu-latest
+            with: ""
+          - os: macos-latest
+            with: "--with pyvips-binary"
+          - os: windows-latest
+            with: ""
     steps:
       - uses: actions/checkout@v5
 
-      - name: Install ffmpeg and libvips
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg libvips-dev
+      # Static ffmpeg builds, cached by the action: much faster than apt, brew or choco.
+      - uses: AnimMouse/setup-ffmpeg@v1
+
+      - name: Install libvips
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libvips-dev
 
       - uses: astral-sh/setup-uv@v6
         with:
@@ -22,7 +39,8 @@ jobs:
         run: uv sync --locked
 
       - name: Lint
+        if: runner.os == 'Linux'
         run: uv run ruff check src tests && uv run ruff format --check src tests
 
       - name: Tests
-        run: uv run pytest -q
+        run: uv run ${{ matrix.with }} pytest -q

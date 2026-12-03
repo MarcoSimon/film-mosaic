@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 from .config import Config, describe_layout, list_projects
+from .jobs import catch_break
 
 
 def _grid(text: str) -> tuple[int, int]:
@@ -368,6 +369,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> None:
+    # A console or pipe that is not UTF-8 (Windows) prints ? for ΔE and ×, not a traceback.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
+    catch_break()  # Cancel on the settings page sends Ctrl-Break on Windows
     args = build_parser().parse_args(argv)
     cfg_path = Path(args.config)
     if not cfg_path.exists():

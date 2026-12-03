@@ -5,8 +5,11 @@ the saved config, so the pipeline code stays as it is and its memory (the render
 the worker pools of ``prepare`` and ``index``) never lives in the server. The
 progress comes from the ``tqdm`` bars the steps print anyway.
 
-A step runs in its own process group, so cancelling can send SIGINT to it and
-every worker it started, which is what Ctrl-C on the command line does.
+A step runs in its own process group, so cancelling reaches it and every worker
+it started, which is what Ctrl-C on the command line does: SIGINT on macOS and
+Linux, Ctrl-Break on Windows (a new group ignores Ctrl-C there), which the step
+turns into the same ``KeyboardInterrupt`` (``catch_break``). What differs per
+platform lives in ``_group``, ``_interrupt`` and ``_kill``, nowhere else.
 """
 
 from __future__ import annotations
@@ -34,6 +37,7 @@ STEPS = {
 }
 LOG_LINES = 200
 CANCEL_GRACE_S = 10.0
+WINDOWS = sys.platform == "win32"
 # "rendering:  42%|████      | 31/74 [00:12<00:17, 2.5row/s]"
 _TQDM = re.compile(r"^(?:(?P<desc>[^:|]+):\s*)?(?P<pct>\d{1,3})%\|")
 
@@ -130,7 +134,7 @@ class JobRunner:
             job.cancelled = True
             proc = job.proc
         if proc is not None:
-            _signal_group(proc, signal.SIGINT)
+            _interrupt(proc)
             threading.Thread(target=self._kill_later, args=(proc,), daemon=True).start()
         return self.status()
 
@@ -139,7 +143,7 @@ class JobRunner:
         try:
             proc.wait(CANCEL_GRACE_S)
         except subprocess.TimeoutExpired:
-            _signal_group(proc, signal.SIGKILL)
+            _kill(proc)
 
     # ------------------------------------------------------------------ worker
 
@@ -169,7 +173,8 @@ class JobRunner:
             job.proc = None
 
     def _run_step(self, job: Job, step: str) -> bool:
-        env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+        # UTF-8 whatever the locale: the steps print ΔE and ×, the runner reads UTF-8.
+        env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONUTF8": "1"}
         try:
             proc = subprocess.Popen(
                 self.command(step),
@@ -178,7 +183,7 @@ class JobRunner:
                 stdin=subprocess.DEVNULL,
                 cwd=self.config_path.parent,
                 env=env,
-                start_new_session=True,  # its own process group, for cancel
+                **_group(),  # its own process group, for cancel
             )
         except OSError as exc:
             with self.lock:
@@ -188,7 +193,7 @@ class JobRunner:
             job.proc = proc
             cancelled = job.cancelled
         if cancelled:  # cancel came between two steps' processes
-            _signal_group(proc, signal.SIGINT)
+            _interrupt(proc)
         assert proc.stdout is not None
         pending = b""
         while chunk := proc.stdout.read1(4096):
@@ -222,6 +227,38 @@ class JobRunner:
             job.log.append(line)
 
 
-def _signal_group(proc: subprocess.Popen[bytes], sig: int) -> None:
-    with contextlib.suppress(ProcessLookupError, PermissionError):
-        os.killpg(proc.pid, sig)
+def catch_break() -> None:
+    """Make Ctrl-Break raise ``KeyboardInterrupt`` like Ctrl-C, so a step the page
+    cancels on Windows cleans up as one stopped on the command line does. Python's
+    default for Ctrl-Break is to end the process on the spot. No-op elsewhere."""
+    if WINDOWS:
+        signal.signal(signal.SIGBREAK, signal.default_int_handler)
+
+
+def _group() -> dict[str, Any]:
+    """``Popen`` arguments that start a step in a process group of its own."""
+    if WINDOWS:
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    return {"start_new_session": True}
+
+
+def _interrupt(proc: subprocess.Popen[bytes]) -> None:
+    """What Ctrl-C does on the command line, to the step and its workers."""
+    with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+        if WINDOWS:  # reaches the whole group: the step was started as its leader
+            os.kill(proc.pid, signal.CTRL_BREAK_EVENT)
+        else:
+            os.killpg(proc.pid, signal.SIGINT)
+
+
+def _kill(proc: subprocess.Popen[bytes]) -> None:
+    """The hard stop after the grace period, workers included."""
+    if WINDOWS:
+        # /T takes the worker processes along; proc.kill() would leave them running.
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                       capture_output=True, check=False)  # fmt: skip
+        with contextlib.suppress(OSError):
+            proc.kill()
+    else:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)

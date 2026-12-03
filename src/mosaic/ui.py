@@ -27,7 +27,6 @@ import contextlib
 import hashlib
 import io
 import json
-import os
 import re
 import threading
 import time
@@ -47,7 +46,7 @@ from PIL import Image
 from send2trash import send2trash
 from yaml import YAMLError
 
-from . import coverage
+from . import coverage, fileops
 from . import photos as photo_folder
 from .config import (
     PHOTOS_SLUG,
@@ -378,8 +377,7 @@ class Session:
         with self._apply_lock:
             self._idle("rename a project")
             src, dst = project_path(self.cfg.base_dir, old), project_path(self.cfg.base_dir, new)
-            os.link(src, dst)  # fails rather than replace a file that appeared meanwhile
-            src.unlink()
+            fileops.move_new(src, dst)  # fails rather than replace a file that appeared meanwhile
             root = self.cfg.output_root
             if (root / old).is_dir() and not (root / new).exists():
                 (root / old).rename(root / new)
@@ -469,7 +467,7 @@ class Session:
             if not path.exists():
                 tmp = path.with_name(path.name + ".part")
                 tmp.write_bytes(data)
-                tmp.replace(path)
+                fileops.replace(tmp, path)
                 break
             if path.is_file() and hashlib.sha256(path.read_bytes()).digest() == digest:
                 break  # uploaded before
