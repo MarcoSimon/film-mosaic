@@ -93,8 +93,11 @@ of the whole wallpaper, both coverage heatmaps, the missing colour ranges and th
 summary numbers (tiles used, max uses, mean/median/95 % ΔE, best possible ΔE).
 
 The filter controls recount from `tiles.csv` how many tiles each threshold keeps
-or rejects per film, with samples of the rejected and newly kept tiles. They do
-not change the library: the preview keeps using the current index until
+or rejects per film, with samples of the rejected and newly kept tiles. The
+table lists the films whose usable tiles the values change, largest change
+first, and the photos; with many films the unchanged rest folds away behind
+"Show all N films". Switched-off films are still prepared, so they appear there
+too, marked "off". The filter controls do not change the library: the preview keeps using the current index until
 `prepare` and `index` have run again.
 
 **Save to config.yaml** writes the chosen values into the config, keeping its
