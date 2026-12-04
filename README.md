@@ -185,9 +185,11 @@ first, and the photos; with many films the unchanged rest folds away behind
 "Show all N films". Switched-off films are still prepared, so they appear there
 too, marked "off".
 
-**Defaults** in the heading of *Matching & render* and of *Prepare filters* puts
-that section's sliders back to the built-in values of `src/mosaic/config.py`
-(not seed, target or wallpaper size). Like any slider move it is not saved until
+Every slider has a small mark where its built-in default lies (the values of
+`src/mosaic/config.py`), and a slider moved off it shows **↺ value** beside its
+number, which puts back that one slider. **Defaults** in the heading of
+*Matching & render* and of *Prepare filters* puts back the whole section (not
+seed, target or wallpaper size). Like any slider move it is not saved until
 **Save**, so leaving the project unsaved discards it again; saved defaults of the
 filters cut the tiles of every project, like any other filter change. The filter controls do not change the library: the preview keeps using the current index until
 `prepare` and `index` have run again.
