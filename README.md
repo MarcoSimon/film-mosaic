@@ -183,7 +183,8 @@ turn. The
 table lists the films whose usable tiles the values change, largest change
 first, and the photos; with many films the unchanged rest folds away behind
 "Show all N films". Switched-off films are still prepared, so they appear there
-too, marked "off".
+too, marked "off". A row is tinted under the pointer, and a click or tap keeps it
+tinted (again to clear), so the eye can follow a film across to its numbers.
 
 Every slider has a small mark where its built-in default lies (the values of
 `src/mosaic/config.py`), and a slider moved off it shows **↺ value** beside its
