@@ -228,6 +228,22 @@ def test_a_change_in_a_later_film_shows_before_old_rejects_of_the_first(project)
     assert len(dark) == 8 and all(s["film"] == "Second" and s["was"] == "ok" for s in dark)
 
 
+def test_the_page_shows_the_build_and_asks_for_a_restart_once_the_checkout_moved(
+    server, monkeypatch
+):
+    from mosaic import version
+
+    base, session = server
+    session.build = version.Build("0.17.0", "abc1234", False)
+    monkeypatch.setattr(version, "commit", lambda: "abc1234")
+    st = json.loads(call(base + "/api/state")[1])
+    assert st["build"] == {"text": "v0.17.0 · abc1234", "stale": False}
+    monkeypatch.setattr(version, "commit", lambda: "def5678")  # a pull or a merge since
+    assert json.loads(call(base + "/api/job")[1])["build"]["stale"] is True
+    monkeypatch.setattr(version, "commit", lambda: None)  # git gone: no claim either way
+    assert json.loads(call(base + "/api/job")[1])["build"]["stale"] is False
+
+
 def test_the_defaults_the_page_resets_to_are_the_built_in_ones(server, project):
     base, session = server
     state = json.loads(call(base + "/api/state")[1])

@@ -128,7 +128,13 @@ uv run mosaic ui                        # opens http://127.0.0.1:8765/ in the br
 
 A local page with the wallpaper size and print resolution, a switch per film and
 one for your own photos, the matching and render settings (target image, use limit incl.
-unlimited, minimum distance, candidates, tint, seed) and the `prepare` filters.
+unlimited, minimum distance, same shot, candidates, tint, seed) and the `prepare` filters.
+
+Under the heading the page shows the build it runs, e.g. `v0.17.0 · 0257845`: the
+version and the commit, read when the server started (`+changes` if the checkout
+had uncommitted changes then). Once the checkout has moved on, a pull or a merge,
+it adds **restart to update**: the server keeps running the code it loaded until
+it is restarted. `uv run mosaic --version` prints the same build.
 
 The mosaic always has the wallpaper's format. The sidebar shows the active target
 with a red frame of that format: the part that becomes the mosaic, everything

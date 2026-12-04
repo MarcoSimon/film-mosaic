@@ -21,6 +21,8 @@
           position: sticky; top: 0; height: 100vh; overflow-y: auto; }
   main { padding: 18px 24px 40px; min-width: 0; }
   h1 { font-size: 17px; margin: 0 0 2px; }
+  .build { font-size: 11px; color: var(--muted); margin: 0 0 8px; font-variant-numeric: tabular-nums; }
+  .build .stale { color: var(--warn, #b26a00); }
   h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted);
        margin: 22px 0 10px; }
   h3 { font-size: 15px; margin: 26px 0 10px; }
@@ -221,6 +223,7 @@
 <div class="app">
 <aside>
   <h1>Mosaic settings</h1>
+  <div id="build" class="build"></div>
   <div class="projects"><select id="project" aria-label="Project"></select>
     <button type="button" id="pnew" title="A new project with the values on this page (Save as)">New …</button>
     <button type="button" id="prename" title="Rename this project">Rename …</button>
@@ -868,6 +871,7 @@ function showFilterSliders(f) {
 
 // The project's values as the server holds them, into the controls.
 function showValues() {
+  showBuild(state.build);
   showProjects();
   $("dpi").innerHTML = "";  // the project's saved resolution, not the last one chosen
   set("width_mm", state.wallpaper.width_mm);
@@ -1322,6 +1326,7 @@ async function checkLibrary() {
 
 function showJobStatus(st) {
   job = st.job;
+  if (st.build) showBuild(st.build);
   const wasBusy = busy;
   busy = st.busy;
   $("libnote").textContent = busy ? `Preview paused: ${busy}.` : "";
@@ -1398,6 +1403,11 @@ function showJob(outputDir) {
 // project's values and matches again; the library stays loaded on the server.
 let projectGeneration = 0;
 
+// The code the server runs; "restart" once the checkout has moved past it.
+function showBuild(b) {
+  $("build").innerHTML = esc(b.text) + (b.stale
+    ? ` · <span class="stale" title="The checkout has newer code than this server runs">restart to update</span>` : "");
+}
 function showProjects() {
   const sel = $("project");
   sel.innerHTML = state.projects.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
