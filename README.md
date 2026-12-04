@@ -1,8 +1,48 @@
 # film-mosaic
 
-A photo-mosaic wallpaper for print: a large target image assembled from thousands
-of film stills, and of your own photos if you like. A pipeline of separate command-line steps that share one YAML
-configuration:
+**Turn the films you love into a wall.** film-mosaic takes your own video files
+and a target image, cuts the films into thousands of stills and rebuilds the image
+from them, one scene per tile, at a size and resolution meant for print: by
+default a 4 x 2.5 m wallpaper at 150 dpi, delivered as ready-to-hang strips. From
+across the room you see the picture; up close, every tile is a moment from a film.
+
+![The demo mosaic: an old oak on a sunny meadow under a blue sky, assembled from 5,360 tiles cut from four Blender open movies](docs/images/wall.jpg)
+
+*The demo wall, 4 x 2.7 m, made from four open movies of the Blender Foundation
+([credits below](#demo-images)).*
+
+It runs locally on an ordinary laptop (macOS, Linux or Windows), with a settings
+page in the browser that shows a live preview while you tune it.
+
+## What it does
+
+<img align="right" width="300" src="docs/images/zoom.jpg" alt="The same spot three times: the whole wall with a frame around the foot of the trunk; that section, with some two hundred recognisable film stills; nine tiles at full resolution from Big Buck Bunny, Tears of Steel and Elephants Dream">
+
+- **Finds the stills for you.** Scene detection picks frames at the cuts, black
+  bars are detected and cropped, and tiles that are too dark, blurry, low in
+  contrast, near-duplicates or end credits are filtered out, each kept aside so
+  you can check what was dropped.
+- **Matches by colour and layout.** Every tile is described by a 3 x 3 raster of
+  Lab colours, so a tile with sky on top lands where the target has sky on top.
+  Repetition rules keep the same tile, and frames of the same shot, apart.
+- **Shows you before it prints.** The settings page previews the whole mosaic
+  within about a second of each change: wall size, resolution, the part of the
+  target to use, which films are in it, how often a tile may repeat.
+- **Tells you which films are missing.** Heatmaps show where the library lacks
+  colours ("mid green", "light muted blue"), and `scout` estimates, in seconds and
+  without extracting anything, which candidate film would fill those gaps.
+- **Delivers print files.** A full-resolution TIFF, wallpaper strips with overlap
+  and bleed, an A3 proof as a PDF at exact size, and a placement list naming the
+  film and timestamp of every tile.
+- **Stays within a laptop's memory.** The 349-megapixel canvas is streamed through
+  a memory-mapped file, so a full render needs about 1 GB of RAM.
+- **Mixes in your own photos** if you like, from one folder you copy them into.
+
+<br clear="right">
+
+## How it works
+
+A pipeline of separate command-line steps that share one YAML configuration:
 
 ```
 extract  ->  prepare  ->  index  ->  render
@@ -61,6 +101,36 @@ thing, publishing a mosaic in which they can be recognised needs their consent.
 Every setting is commented in [`config.example.yaml`](config.example.yaml) and
 [`project.example.yaml`](project.example.yaml); the defaults live in
 [`src/mosaic/config.py`](src/mosaic/config.py).
+
+## Your first mosaic
+
+1. In `config.yaml`, point `sources` at a film (more films give more colours;
+   start with one or two):
+
+   ```yaml
+   sources:
+     - name: My Film
+       path: ~/Videos/my-film.mp4
+   ```
+
+2. Create a folder `targets/`, put a target image into it and name it in
+   `projects/default.yaml` (`render.target: targets/target.jpg`).
+3. Turn the films into tiles; this takes minutes per film:
+
+   ```sh
+   uv run mosaic extract && uv run mosaic prepare && uv run mosaic index
+   ```
+
+4. Open the settings page, look at the preview and tune it; **Save and apply**
+   renders the full mosaic into `output/default/`:
+
+   ```sh
+   uv run mosaic ui
+   ```
+
+   Or render straight from the command line with `uv run mosaic render`.
+
+The sections below explain every step and setting in detail.
 
 ## Usage
 
@@ -129,6 +199,11 @@ uv run mosaic ui                        # opens http://127.0.0.1:8765/ in the br
 A local page with the wallpaper size and print resolution, a switch per film and
 one for your own photos, the matching and render settings (target image, use limit incl.
 unlimited, minimum distance, candidates, tint, seed) and the `prepare` filters.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings-dark.jpg">
+  <img src="docs/images/settings.jpg" alt="The settings page: wall size, resolution, films and target image on the left; the preview of the oak made of film stills on the right, with the figures above it: 854 of 1,530 tiles used, mean ΔE 23.5">
+</picture>
 
 The mosaic always has the wallpaper's format. The sidebar shows the active target
 with a red frame of that format: the part that becomes the mosaic, everything
@@ -501,3 +576,14 @@ uv run ruff format src tests
 ## License
 
 [MIT](LICENSE)
+
+### Demo images
+
+The images in `docs/images/` show a demo mosaic made from the Blender
+Foundation's open movies: [Big Buck Bunny](https://peach.blender.org/),
+[Sintel](https://durian.blender.org/) and [Tears of Steel](https://mango.blender.org/)
+under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/),
+[Elephants Dream](https://orange.blender.org/) under
+[CC BY 2.5](https://creativecommons.org/licenses/by/2.5/), © Blender Foundation,
+[blender.org](https://www.blender.org/). The target image, the oak, was
+generated with ChatGPT. The MIT license covers the code, not these images.
