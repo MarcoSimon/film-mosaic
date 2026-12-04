@@ -193,6 +193,41 @@ def test_filters_recount_from_tiles_csv(server):
     assert call(base + sample["url"])[0] == 200
 
 
+def filter_samples(project, **filters):
+    srv, session = _serve(project)
+    try:
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        status, body = call(base + "/api/filters", {**session.state()["filters"], **filters})
+        assert status == 200
+        return json.loads(body)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_filter_samples_come_from_every_film(project):
+    add_second_film(project)
+    res = filter_samples(project, min_mean_luma=255)
+    films = [s["film"] for s in res["samples"]["dark"]]
+    # Taken from the films in turn, not all from the one that comes first.
+    assert len(films) == 8 and films[:4] == ["Film", "Second", "Film", "Second"]
+
+
+def test_a_change_in_a_later_film_shows_before_old_rejects_of_the_first(project):
+    add_second_film(project)
+    # The first film already rejected every tile as dark; only the second one changes.
+    path = Config.load(project / "config.yaml").tiles_dir("film") / "tiles.csv"
+    with path.open(newline="", encoding="utf-8") as fh:
+        rows = list(csv.DictReader(fh))
+    with path.open("w", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=TILE_FIELDS)
+        w.writeheader()
+        w.writerows({**r, "status": "rejected", "reason": "dark"} for r in rows)
+    res = filter_samples(project, min_mean_luma=255)
+    dark = res["samples"]["dark"]
+    assert len(dark) == 8 and all(s["film"] == "Second" and s["was"] == "ok" for s in dark)
+
+
 def test_tile_endpoint_serves_only_listed_tiles(server):
     base, _ = server
     assert call(base + "/tile/film/scene_000000.jpg")[0] == 200

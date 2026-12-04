@@ -177,7 +177,9 @@ of the whole wallpaper, both coverage heatmaps, the missing colour ranges and th
 summary numbers (tiles used, max uses, mean/median/95 % ΔE, best possible ΔE).
 
 The filter controls recount from `tiles.csv` how many tiles each threshold keeps
-or rejects per film, with samples of the rejected and newly kept tiles. The
+or rejects per film, with samples of the rejected and newly kept tiles: up to
+eight per reason, the tiles the new values move first, taken from the films in
+turn. The
 table lists the films whose usable tiles the values change, largest change
 first, and the photos; with many films the unchanged rest folds away behind
 "Show all N films". Switched-off films are still prepared, so they appear there
