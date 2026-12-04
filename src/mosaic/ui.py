@@ -941,8 +941,9 @@ class Session:
             },
         }
         films = []
-        samples: dict[str, list[dict[str, str]]] = {}
-        newly_kept: list[dict[str, str]] = []
+        # Sample candidates per bucket (a reason, or "" for newly kept), per film,
+        # split into changed (index 0) and unchanged tiles; chosen after the loop.
+        candidates: dict[str, list[tuple[list, list]]] = {}
         for slug, (rows, metrics, _) in self.films.items():
             new = reject_reasons(metrics, pcfg)
             old = [r["reason"] for r in rows]
@@ -965,19 +966,28 @@ class Session:
                     "changed": sum(bool(n) != bool(o) for n, o in zip(new, old, strict=True)),
                 }
             )
-            # Tiles that newly fall under a reason come first: they show what the change does.
-            order = sorted(range(len(rows)), key=lambda i: new[i] == old[i])
-            for i in order:
-                n, o = new[i], old[i]
+            mine: dict[str, tuple[list, list]] = {}
+            for i, (n, o) in enumerate(zip(new, old, strict=True)):
+                if not n and not o:
+                    continue  # usable before and after: not a sample
                 item = {"url": f"/tile/{slug}/{rows[i]['file']}", "film": rows[i]["film"],
                         "timecode": rows[i]["timecode"], "was": o or "ok"}  # fmt: skip
-                if n and len(samples.setdefault(n, [])) < SAMPLES_PER_REASON:
-                    samples[n].append(item)
-                elif not n and o and len(newly_kept) < SAMPLES_PER_REASON:
-                    newly_kept.append(item)
+                mine.setdefault(n, ([], []))[n == o].append(item)
+            for bucket, lists in mine.items():
+                candidates.setdefault(bucket, []).append(lists)
+        # Tiles a change moves come first, then the rest; each taken from the films in
+        # turn, so no film fills every slot just by coming first in config.yaml.
+        picked = {
+            bucket: _round_robin([c for c, _ in per_film], SAMPLES_PER_REASON)
+            for bucket, per_film in candidates.items()
+        }
+        for bucket, per_film in candidates.items():
+            room = SAMPLES_PER_REASON - len(picked[bucket])
+            picked[bucket] += _round_robin([u for _, u in per_film], room)
+        newly_kept = picked.pop("", [])
         return {
             "films": films,
-            "samples": samples,
+            "samples": {r: items for r, items in picked.items() if items},
             "newly_kept": newly_kept,
             "needs_prepare": any(f["changed"] for f in films),
         }
@@ -1270,6 +1280,19 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(self.session.upload_target(self.rfile.read(length), ctype, filename))
         except ValueError as exc:
             return self._error(HTTPStatus.BAD_REQUEST, str(exc))
+
+
+def _round_robin(lists: list[list[Any]], k: int) -> list[Any]:
+    """Up to ``k`` items, one from each list in turn: the first of every list, then
+    the second, and so on."""
+    out: list[Any] = []
+    for depth in range(max((len(x) for x in lists), default=0)):
+        for x in lists:
+            if len(out) >= k:
+                return out
+            if depth < len(x):
+                out.append(x[depth])
+    return out
 
 
 def make_server(session: Session, port: int = 0) -> ThreadingHTTPServer:
