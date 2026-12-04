@@ -280,6 +280,12 @@
     <div class="hint">Equal tiles stay at least this many cells apart; 0 and 1 allow neighbours.</div>
   </div>
   <div class="ctl">
+    <label>Same shot (seconds)</label>
+    <div class="row"><input type="range" id="same_shot_s_r" min="0" max="60" step="1">
+      <input type="number" id="same_shot_s" min="0" max="600" step="1"></div>
+    <div class="hint">Frames of one film this close in time count as equal tiles for Min distance, so a slow shot does not cluster. 0 = off.</div>
+  </div>
+  <div class="ctl">
     <label>Candidates</label>
     <div class="row"><input type="range" id="candidates_r" min="1" max="512" step="1">
       <input type="number" id="candidates" min="1" max="4096" step="1"></div>
@@ -401,7 +407,7 @@
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
-const RENDER = ["max_uses", "min_distance_cells", "candidates", "tint", "seed"];
+const RENDER = ["max_uses", "min_distance_cells", "same_shot_s", "candidates", "tint", "seed"];
 const FILTERS = ["min_mean_luma", "max_mean_luma", "max_dark_fraction", "min_luma_std",
                  "min_sharpness", "dedupe_max_distance"];
 const REASONS = ["ok", "dark", "bright", "low_contrast", "blurry", "text", "duplicate"];
@@ -454,6 +460,7 @@ function renderValues() {
     target,
     max_uses_per_tile: $("unlimited").checked ? null : num("max_uses"),
     min_distance_cells: num("min_distance_cells"),
+    same_shot_s: num("same_shot_s"),
     candidates: num("candidates"),
     tint: num("tint"),
     seed: num("seed"),
@@ -801,7 +808,7 @@ function set(id, v) { $(id).value = v; if ($(id + "_r")) $(id + "_r").value = v;
 
 // Each slider's built-in default: a mark on its track, and a "↺ value" button beside it
 // while it is off that value. Max uses counts "unlimited" in, dedupe distance "on".
-const SLIDERS = ["max_uses", "min_distance_cells", "candidates", "tint", ...FILTERS];
+const SLIDERS = ["max_uses", "min_distance_cells", "same_shot_s", "candidates", "tint", ...FILTERS];
 function defaultOf(k) {
   return k === "max_uses" ? state.defaults.render.max_uses_per_tile
        : k in state.defaults.render ? state.defaults.render[k] : state.defaults.filters[k];
@@ -852,7 +859,7 @@ function showSliders(r) {
   $("unlimited").checked = r.max_uses_per_tile === null;
   set("max_uses", r.max_uses_per_tile ?? state.defaults.render.max_uses_per_tile);
   $("max_uses").disabled = $("max_uses_r").disabled = $("unlimited").checked;
-  for (const k of ["min_distance_cells", "candidates", "tint"]) set(k, r[k]);
+  for (const k of ["min_distance_cells", "same_shot_s", "candidates", "tint"]) set(k, r[k]);
 }
 function showFilterSliders(f) {
   for (const k of FILTERS) set(k, f[k]);

@@ -232,7 +232,7 @@ def test_the_defaults_the_page_resets_to_are_the_built_in_ones(server, project):
     base, session = server
     state = json.loads(call(base + "/api/state")[1])
     d = state["defaults"]
-    assert d["render"] == {"max_uses_per_tile": 8, "min_distance_cells": 4,
+    assert d["render"] == {"max_uses_per_tile": 8, "min_distance_cells": 4, "same_shot_s": 10,
                            "candidates": 64, "tint": 0.15}  # fmt: skip
     assert d["filters"] == {"min_mean_luma": 23, "max_mean_luma": 235, "max_dark_fraction": 0.85,
                             "min_luma_std": 18, "min_sharpness": 40, "dedupe_enabled": True,

@@ -76,6 +76,7 @@ DEFAULTS: dict[str, Any] = {
         "target_crops": {},
         "max_uses_per_tile": 8,
         "min_distance_cells": 4,
+        "same_shot_s": 10,
         "candidates": 64,
         "tint": 0.15,
         "seed": 42,

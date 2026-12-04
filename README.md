@@ -456,7 +456,9 @@ stores it per film in `work/index/<film>.npz`. A film is only re-indexed when it
 frame chosen on the settings page), maps it onto the grid and picks a tile per cell from a
 KD-tree of the features, visiting cells in random order so no region gets first
 pick. Repetition rules: `max_uses_per_tile` (a fixed number, default 8) and
-`min_distance_cells` between equal tiles; when the nearest candidates are used up
+`min_distance_cells` between equal tiles, where frames of one film at most
+`same_shot_s` seconds apart (default 10) count as equal, so the frames of one slow
+shot do not cluster; when the nearest candidates are used up
 the search widens to the whole library, and the rules are only relaxed if the
 grid cannot be filled otherwise. `tint` (0-0.3) shifts each tile's local colour
 towards its cell while keeping its detail. The canvas is assembled row by row in a

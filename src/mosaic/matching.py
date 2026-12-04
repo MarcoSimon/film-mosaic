@@ -11,7 +11,7 @@ from PIL import Image
 from scipy.spatial import cKDTree
 from tqdm import tqdm
 
-from .config import Layout, TargetCrop
+from .config import PHOTOS_SLUG, Layout, TargetCrop
 from .imaging import crop_box, rgb_to_lab
 from .index import TileIndex
 
@@ -127,14 +127,18 @@ def assign(
     min_distance: int,
     candidates: int,
     seed: int,
+    same_shot_s: float = 0.0,
 ) -> Assignment:
     """Choose a tile per cell, best colour match first, under the repetition rules.
 
     Cells are visited in random order so no region gets first pick of the best
     tiles. A tile is allowed in a cell if it has uses left and does not already
-    sit within ``min_distance - 1`` cells (Chebyshev distance) of it. If none of
-    the nearest ``candidates`` fit, the search widens to the whole library; only
-    if that fails too are the rules relaxed (use limit first, then distance).
+    sit within ``min_distance - 1`` cells (Chebyshev distance) of it. Frames of one
+    film at most ``same_shot_s`` seconds apart count as the same tile there: a slow
+    shot gives many frames that look alike but are no pHash duplicates. Photos never
+    do. If none of the nearest ``candidates`` fit, the search widens to the whole
+    library; only if that fails too are the rules relaxed (use limit first, then
+    distance).
     """
     rows, cols, dim = target.features.shape
     n = len(index)
@@ -152,25 +156,40 @@ def assign(
     relaxed = {"widened": 0, "use_limit": 0, "distance": 0}
     d = max(0, int(min_distance) - 1)
     rng = np.random.default_rng(seed)
+    shot = max(0.0, float(same_shot_s))
+    # One code per film; photos (and any source without a time axis) get -1.
+    slugs = sorted({s for s in index.slugs if s != PHOTOS_SLUG})
+    code_of = {s: i for i, s in enumerate(slugs)}
+    film = np.array([code_of.get(s, -1) for s in index.slugs], dtype=np.int32)
+    ts = np.asarray(index.timestamps, dtype=np.float64)
 
-    def pick(options: np.ndarray, nearby: set[int], check_uses: bool, check_dist: bool) -> int:
-        for t in options:
-            t = int(t)
-            if check_uses and limit is not None and uses[t] >= limit:
-                continue
-            if check_dist and t in nearby:
-                continue
-            return t
-        return -1
+    def too_close(options: np.ndarray, nearby: np.ndarray) -> np.ndarray:
+        """Per option: is it, or a frame of its shot, already within the distance?"""
+        hit = np.isin(options, nearby)
+        if shot > 0 and nearby.size:
+            f = film[options][:, None]
+            same = (f >= 0) & (f == film[nearby][None, :])
+            same &= np.abs(ts[options][:, None] - ts[nearby][None, :]) <= shot
+            hit |= same.any(axis=1)
+        return hit
+
+    def pick(options: np.ndarray, nearby: np.ndarray, check_uses: bool, check_dist: bool) -> int:
+        ok = np.ones(len(options), dtype=bool)
+        if check_uses and limit is not None:
+            ok &= uses[options] < limit
+        if check_dist and nearby.size:
+            ok &= ~too_close(options, nearby)
+        i = int(np.argmax(ok))
+        return int(options[i]) if ok[i] else -1
 
     full_order: np.ndarray | None = None
     for cell in tqdm(rng.permutation(rows * cols), desc="matching", unit="cell", leave=False):
         r, c = divmod(int(cell), cols)
         if d:
             win = chosen[max(0, r - d) : r + d + 1, max(0, c - d) : c + d + 1]
-            nearby = set(win[win >= 0].tolist())
+            nearby = np.unique(win[win >= 0])
         else:
-            nearby = set()
+            nearby = np.empty(0, dtype=np.int64)
         t = pick(cand[cell], nearby, True, True)
         if t < 0 and k < n:
             relaxed["widened"] += 1

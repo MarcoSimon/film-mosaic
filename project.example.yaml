@@ -28,6 +28,7 @@ render:
   max_uses_per_tile: 8      # a number | null = unlimited; lower = more variety, higher = closer colours
                             # (a number too low to fill the grid is raised automatically)
   min_distance_cells: 4     # same tile at least this many cells apart (Chebyshev)
+  same_shot_s: 10           # frames of one film this many seconds apart count as the same tile (0 = off)
   candidates: 64            # nearest tiles tried per cell before widening the search
   tint: 0.15                # 0-0.3: shift tile colour towards the target cell
   seed: 42
