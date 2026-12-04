@@ -92,6 +92,11 @@
   table { border-collapse: collapse; width: 100%; background: var(--panel); border: 1px solid var(--line);
           border-radius: 10px; overflow: hidden; font-variant-numeric: tabular-nums; }
   th, td { padding: 6px 10px; text-align: right; border-bottom: 1px solid var(--line); }
+  /* A row of the filter table the eye follows across to its numbers: tinted under the
+     pointer, and more strongly once picked by a click or tap (no hover on touch). */
+  #filtertable tr[data-row] { cursor: pointer; }
+  #filtertable tr[data-row]:hover td { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+  #filtertable tr[data-row].picked td { background: color-mix(in srgb, var(--accent) 16%, transparent); }
   th:first-child, td:first-child { text-align: left; }
   th { font-size: 12px; color: var(--muted); font-weight: 500; }
   .up { color: var(--ok); } .down { color: var(--warn); }
@@ -723,9 +728,13 @@ function filmLimit(m) {
 // the table, marked "off".
 const FOLD_MIN = 3;
 let filtersExpanded = false;
+// The row picked in the filter table (a film's slug, "*all" for the total): kept by
+// key, because the table is set anew on every filter change, fold and film switch.
+let pickedRow = null;
+const rowAttrs = (key) => ` data-row="${esc(key)}"${key === pickedRow ? ' class="picked"' : ""}`;
 function filterRow(m) {
   const off = m.kind !== "photos" && filmOn[m.slug] === false ? " · off" : "";
-  return `<tr><td>${esc(m.film)} <span class="muted small">${m.frames} ${m.kind === "photos" ? "photos" : "frames"}${off}${filmLimit(m)}</span></td>` +
+  return `<tr${rowAttrs(m.slug)}><td>${esc(m.film)} <span class="muted small">${m.frames} ${m.kind === "photos" ? "photos" : "frames"}${off}${filmLimit(m)}</span></td>` +
     REASONS.map((r) => { const n = m.new[r] || 0, o = m.now[r] || 0;
       return `<td>${n}${delta(n, o)}</td>`; }).join("") + "</tr>";
 }
@@ -748,7 +757,7 @@ function showFilters(f) {
   }
   if (films.length > 1) {
     const tot = (key, r) => films.reduce((a, m) => a + (m[key][r] || 0), 0);
-    rows.push("<tr><td><b>All films</b></td>" + REASONS.map((r) =>
+    rows.push(`<tr${rowAttrs("*all")}><td><b>All films</b></td>` + REASONS.map((r) =>
       `<td><b>${tot("new", r)}</b>${delta(tot("new", r), tot("now", r))}</td>`).join("") + "</tr>");
   }
   $("filtertable").innerHTML = head + rows.join("");
@@ -917,6 +926,14 @@ async function init() {
     $("max_uses").disabled = $("max_uses_r").disabled = $("unlimited").checked; updateMatch(); });
   $("reseed").addEventListener("click", () => { set("seed", Math.floor(Math.random() * 1e6)); updateMatch(); });
   for (const k of FILTERS) pair(k, updateFilters);
+  // On the table, not its rows: those are replaced with every update.
+  $("filtertable").addEventListener("click", (e) => {
+    const tr = e.target.closest("tr[data-row]");
+    if (!tr) return;  // the header, or the fold button's row
+    pickedRow = tr.dataset.row === pickedRow ? null : tr.dataset.row;
+    for (const row of $("filtertable").querySelectorAll("tr[data-row]"))
+      row.classList.toggle("picked", row.dataset.row === pickedRow);
+  });
   // Only the page's controls: unsaved like any slider move, so Save keeps them and
   // switching away offers to discard them.
   $("resetmatch").addEventListener("click", () => {
