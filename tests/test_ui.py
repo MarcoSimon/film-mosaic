@@ -786,6 +786,12 @@ def test_an_unreadable_config_or_library_does_not_break_the_page(server, project
     good = config.read_text(encoding="utf-8")
     config.write_text("sources: [\n", encoding="utf-8")  # an editor halfway through
     assert session.refresh() is False and session.broken is None
+    # Valid YAML, but a film half added: no path yet, or an empty list item.
+    for half in ("  - name: Encanto\n", "  -\n"):
+        config.write_text(good.replace("sources:\n", "sources:\n" + half, 1), encoding="utf-8")
+        assert session.refresh() is False and session.broken is None
+        status, body = call(base + "/api/job")
+        assert status == 200, body
 
     config.write_text(good, encoding="utf-8")
     index = project / "work" / "index" / "film.npz"

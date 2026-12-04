@@ -496,9 +496,13 @@ class Config:
     def sources(self, only: list[str] | None = None) -> list[Source]:
         """Every source of the library, those this project switches off included."""
         out = []
-        for entry in self.data["sources"]:
+        for n, entry in enumerate(self.data["sources"] or [], start=1):
             if isinstance(entry, str):
                 entry = {"path": entry}
+            # Also what an editor leaves halfway through adding a film: refused like
+            # every config error, so the settings page waits for the next save.
+            if not isinstance(entry, dict) or not entry.get("path"):
+                raise SystemExit(f"source {n} in sources needs a path: {entry!r}")
             path = self.resolve(entry["path"])
             name = entry.get("name") or path.stem
             slug = slugify(name)

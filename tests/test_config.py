@@ -302,3 +302,11 @@ def test_the_example_files_load_together(tmp_path):
         cfg.target_dir == tmp_path / "targets"
         and not (tmp_path / "config.yaml.pre-projects").exists()
     )
+
+
+@pytest.mark.parametrize("entry", ["- name: Encanto", "-", "- {name: X, path: ''}"])
+def test_a_source_without_a_path_is_refused(tmp_path, entry):
+    path = tmp_path / "config.yaml"
+    path.write_text(f"sources:\n  {entry}\n", encoding="utf-8")
+    with pytest.raises(SystemExit, match="source 1 in sources needs a path"):
+        Config.load(path).sources()
