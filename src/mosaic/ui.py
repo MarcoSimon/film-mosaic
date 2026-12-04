@@ -49,6 +49,7 @@ from yaml import YAMLError
 from . import coverage, fileops
 from . import photos as photo_folder
 from .config import (
+    DEFAULTS,
     PHOTOS_SLUG,
     Config,
     Layout,
@@ -685,18 +686,13 @@ class Session:
             "films": self.films_state(),
             "saved_target": self.saved_target,
             "target_crops": self.target_crops(),
-            "render": {
-                "max_uses_per_tile": r["max_uses_per_tile"] or None,
-                "min_distance_cells": r["min_distance_cells"],
-                "candidates": r["candidates"],
-                "tint": r["tint"],
-                "seed": r["seed"],
-                "target": current,
-            },
-            "filters": {
-                **{k: p["filters"][k] for k in list(FILTER_KEYS)[:5]},
-                "dedupe_enabled": p["dedupe"]["enabled"],
-                "dedupe_max_distance": p["dedupe"]["max_distance"],
+            "render": {**_slider_values(r), "seed": r["seed"], "target": current},
+            "filters": _filter_values(p),
+            # What "Defaults" on the page puts back: the built-in values of config.py,
+            # never what a config file says. Seed and target are not sliders.
+            "defaults": {
+                "render": _slider_values(DEFAULTS["render"]),
+                "filters": _filter_values(DEFAULTS["prepare"]),
             },
             "bad_delta_e": self.cfg["coverage"]["bad_delta_e"],
             **self.job_status(),
@@ -1280,6 +1276,25 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(self.session.upload_target(self.rfile.read(length), ctype, filename))
         except ValueError as exc:
             return self._error(HTTPStatus.BAD_REQUEST, str(exc))
+
+
+def _slider_values(r: dict[str, Any]) -> dict[str, Any]:
+    """The matching sliders of a ``render`` section, as the page shows them."""
+    return {
+        "max_uses_per_tile": r["max_uses_per_tile"] or None,
+        "min_distance_cells": r["min_distance_cells"],
+        "candidates": r["candidates"],
+        "tint": r["tint"],
+    }
+
+
+def _filter_values(p: dict[str, Any]) -> dict[str, Any]:
+    """The filter sliders of a ``prepare`` section, as the page shows them."""
+    return {
+        **{k: p["filters"][k] for k in list(FILTER_KEYS)[:5]},
+        "dedupe_enabled": p["dedupe"]["enabled"],
+        "dedupe_max_distance": p["dedupe"]["max_distance"],
+    }
 
 
 def _round_robin(lists: list[list[Any]], k: int) -> list[Any]:
