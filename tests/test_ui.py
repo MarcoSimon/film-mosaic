@@ -286,6 +286,25 @@ def test_requests_are_checked(server):
     assert call(base + "/api/match", {**MATCH, "target": "../config.yaml"})[0] == 400
 
 
+def test_a_client_that_went_away_prints_no_traceback(project, capsys):
+    srv, _ = _serve(project)
+    try:
+        for gone in (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            try:
+                raise gone()
+            except gone:
+                srv.handle_error(None, ("127.0.0.1", 1))
+        assert capsys.readouterr().err == ""
+        try:
+            raise ValueError("a real bug")
+        except ValueError:
+            srv.handle_error(None, ("127.0.0.1", 1))
+        assert "a real bug" in capsys.readouterr().err
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def upload(base, data, name, ctype="image/png"):
     req = urllib.request.Request(
         base + "/api/targets",

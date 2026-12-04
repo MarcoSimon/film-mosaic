@@ -28,6 +28,7 @@ import hashlib
 import io
 import json
 import re
+import sys
 import threading
 import time
 import webbrowser
@@ -1310,10 +1311,20 @@ def _round_robin(lists: list[list[Any]], k: int) -> list[Any]:
     return out
 
 
+class Server(ThreadingHTTPServer):
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        # The page was reloaded or closed before a slow answer (a match, a preview)
+        # was written: the answer is no longer wanted, so no traceback for it.
+        # ConnectionError covers broken pipe, reset and Windows' aborted connection.
+        if isinstance(sys.exc_info()[1], ConnectionError):
+            return
+        super().handle_error(request, client_address)
+
+
 def make_server(session: Session, port: int = 0) -> ThreadingHTTPServer:
     """A server on 127.0.0.1; ``port`` 0 picks a free one."""
     handler = type("BoundHandler", (Handler,), {"session": session})
-    server = ThreadingHTTPServer(("127.0.0.1", port), handler)
+    server = Server(("127.0.0.1", port), handler)
     real = server.server_address[1]
     handler.allowed_hosts = {f"127.0.0.1:{real}", f"localhost:{real}"}
     return server
