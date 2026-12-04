@@ -2,14 +2,15 @@
 
 **Turn the films you love into a wall.** film-mosaic takes your own video files
 and a target image, cuts the films into thousands of stills and rebuilds the image
-from them, one scene per tile, at a size and resolution meant for print: by
-default a 4 x 2.5 m wallpaper at 150 dpi, delivered as ready-to-hang strips. From
-across the room you see the picture; up close, every tile is a moment from a film.
+from them, one scene per tile, at any size and resolution you set for print, such
+as the 4 x 2.7 m wallpaper at 150 dpi below, delivered as ready-to-hang strips.
+From across the room you see the picture; up close, every tile is a moment from a
+film.
 
 ![The demo mosaic: an old oak on a sunny meadow under a blue sky, assembled from 5,360 tiles cut from four Blender open movies](docs/images/wall.jpg)
 
-*The demo wall, 4 x 2.7 m, made from four open movies of the Blender Foundation
-([credits below](#demo-images)).*
+*The demo wall, 4 x 2.7 m at 150 dpi (377 megapixels), made from four open movies
+of the Blender Foundation ([credits below](#demo-images)).*
 
 It runs locally on an ordinary laptop (macOS, Linux or Windows), with a settings
 page in the browser that shows a live preview while you tune it.
@@ -34,8 +35,9 @@ page in the browser that shows a live preview while you tune it.
 - **Delivers print files.** A full-resolution TIFF, wallpaper strips with overlap
   and bleed, an A3 proof as a PDF at exact size, and a placement list naming the
   film and timestamp of every tile.
-- **Stays within a laptop's memory.** The 349-megapixel canvas is streamed through
-  a memory-mapped file, so a full render needs about 1 GB of RAM.
+- **Stays within a laptop's memory.** The canvas, several hundred megapixels for a
+  wall, is streamed through a memory-mapped file, so a full render needs about
+  1 GB of RAM.
 - **Mixes in your own photos** if you like, from one folder you copy them into.
 
 <br clear="right">
