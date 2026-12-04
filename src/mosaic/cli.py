@@ -8,6 +8,7 @@ import sys
 import time
 from pathlib import Path
 
+from . import version
 from .config import Config, describe_layout, list_projects
 from .jobs import catch_break
 
@@ -253,8 +254,20 @@ def cmd_ui(cfg: Config, args: argparse.Namespace) -> None:
     serve(Path(args.config), args.port, not args.no_browser, args.preview_width)
 
 
+class _Version(argparse.Action):
+    """``--version``, asking git only when it is given, not on every command."""
+
+    def __init__(self, option_strings: list[str], dest: str, **kwargs: object) -> None:
+        super().__init__(option_strings, dest, nargs=0, default=argparse.SUPPRESS, **kwargs)
+
+    def __call__(self, parser: argparse.ArgumentParser, *args: object) -> None:
+        print(f"mosaic {version.current()}")
+        parser.exit()
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="mosaic", description=__doc__)
+    p.add_argument("--version", action=_Version, help="show the version and the commit, then exit")
     p.add_argument(
         "-c", "--config", default="config.yaml", help="YAML config (default: %(default)s)"
     )

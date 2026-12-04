@@ -215,3 +215,11 @@ one full render ≈ 1.4 GB plus a 1 GB temporary canvas).
   `main` only; a direct push gets no CI signal.
 - **Commit messages:** Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`),
   English, imperative, with a body that says why.
+- **Every `feat` or `fix` PR raises the version** in `pyproject.toml` in the same
+  PR, then `uv lock`: `feat` the minor (0.17.0 → 0.18.0), `fix` the patch
+  (0.17.0 → 0.17.1); `docs`, `chore`, `test` and `ci` leave it. A breaking change
+  raises the minor too while the version is below 1.0. 0.17.0 (#35) is the
+  version the history from 0.1.0 counts up to by this rule; there are no tags,
+  the settings page and `mosaic --version` show the commit beside it
+  (`version.py`). Two open PRs that both raise it conflict on purpose: the one
+  merged second rebases and takes the next number.

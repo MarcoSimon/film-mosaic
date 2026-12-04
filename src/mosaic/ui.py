@@ -47,7 +47,7 @@ from PIL import Image
 from send2trash import send2trash
 from yaml import YAMLError
 
-from . import coverage, fileops
+from . import coverage, fileops, version
 from . import photos as photo_folder
 from .config import (
     DEFAULTS,
@@ -167,6 +167,7 @@ class Session:
         self.heatmap_width = heatmap_width
         self.lock = threading.Lock()
         self.images: dict[str, bytes] = {}
+        self.build = version.current()  # the code this server runs, read once
         self.version = 0
         self._target_thumbs: dict[tuple[str, float], bytes] = {}
         self._load()
@@ -665,12 +666,21 @@ class Session:
 
     # -------------------------------------------------------------------- state
 
+    def build_info(self) -> dict[str, Any]:
+        """The running build, and whether the checkout has moved on since the start."""
+        now = version.commit()
+        return {
+            "text": str(self.build),
+            "stale": bool(self.build.commit and now and now != self.build.commit),
+        }
+
     def state(self) -> dict[str, Any]:
         self.refresh()
         r, p = self.cfg["render"], self.cfg["prepare"]
         L = self.layout_for(self.parse_wallpaper(None))
         current = self.cfg.resolve(r["target"]).name if r["target"] else None
         return {
+            "build": self.build_info(),
             "config": str(self.config_path),
             "project": self.cfg.project,
             "projects": self.projects(),
@@ -1160,6 +1170,7 @@ class Session:
     def job_status(self) -> dict[str, Any]:
         return {
             "job": self.jobs.status(),
+            "build": self.build_info(),
             "generation": self.generation,
             "project": self.cfg.project,
             "project_generation": self.project_generation,
