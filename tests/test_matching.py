@@ -8,15 +8,16 @@ from mosaic.index import TileIndex
 from mosaic.matching import Target, assign, effective_max_uses, load_target, max_zoom
 
 
-def _index(n, dim=27, seed=0):
+def _index(n, dim=27, seed=0, slugs=None):
     rng = np.random.default_rng(seed)
     feats = rng.uniform(0, 100, (n, dim)).astype(np.float32)
+    slugs = slugs or ["f"] * n
     return TileIndex(
         features=feats,
         mean_lab=feats[:, :3],
         paths=[Path(f"{i}.jpg") for i in range(n)],
-        films=["f"] * n,
-        slugs=["f"] * n,
+        films=slugs,
+        slugs=slugs,
         timestamps=np.arange(n, dtype=float),
         timecodes=[""] * n,
         grid=3,
@@ -58,6 +59,46 @@ def test_min_distance_is_respected():
         for c in range(cols):
             win = a.tiles[max(0, r - d + 1) : r + d, max(0, c - d + 1) : c + d]
             assert (win == a.tiles[r, c]).sum() == 1, (r, c)
+    assert "distance" not in a.relaxed
+
+
+def _same_shot_pairs(a, index, d, shot):
+    """Cells within ``d - 1`` of each other holding frames of one film <= shot s apart."""
+    rows, cols = a.tiles.shape
+    pairs = 0
+    for r in range(rows):
+        for c in range(cols):
+            t = a.tiles[r, c]
+            for rr in range(r, min(rows, r + d)):
+                for cc in range(max(0, c - d + 1), min(cols, c + d)):
+                    if (rr, cc) <= (r, c):
+                        continue
+                    u = a.tiles[rr, cc]
+                    if (
+                        index.slugs[t] == index.slugs[u]
+                        and abs(index.timestamps[t] - index.timestamps[u]) <= shot
+                    ):
+                        pairs += 1
+    return pairs
+
+
+def test_frames_of_one_shot_keep_the_min_distance():
+    # 200 frames one second apart, all alike in colour: a slow shot.
+    index = _index(200)
+    loose = assign(_target(12, 12), index, None, min_distance=3, candidates=200, seed=2)
+    assert _same_shot_pairs(loose, index, 3, 5) > 0  # without the rule they cluster
+    a = assign(_target(12, 12), index, None, 3, 200, seed=2, same_shot_s=5)
+    assert _same_shot_pairs(a, index, 3, 5) == 0
+    assert "distance" not in a.relaxed
+
+
+def test_frames_of_different_films_and_photos_are_never_one_shot():
+    # Two films and the photos, all at second 0: only the photo rule and the film
+    # rule decide. 9 photos fill a 3x3 window, so they must all count as different.
+    slugs = ["photos"] * 9 + ["a"] * 3 + ["b"] * 3
+    index = _index(len(slugs), slugs=slugs)
+    index.timestamps[:] = 0
+    a = assign(_target(9, 9), index, None, 2, len(slugs), seed=5, same_shot_s=10)
     assert "distance" not in a.relaxed
 
 

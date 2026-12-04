@@ -105,6 +105,7 @@ MAX_CELLS = 50_000  # a preview and a match within seconds; the real wall has ~5
 RENDER_KEYS = {
     "max_uses_per_tile": "render.max_uses_per_tile",
     "min_distance_cells": "render.min_distance_cells",
+    "same_shot_s": "render.same_shot_s",
     "candidates": "render.candidates",
     "tint": "render.tint",
     "seed": "render.seed",
@@ -801,6 +802,10 @@ class Session:
         return {
             "max_uses_per_tile": None if mu is None else _int(mu, 1, 10_000, "max uses"),
             "min_distance_cells": _int(body.get("min_distance_cells"), 0, 50, "min distance"),
+            # A page opened before this setting existed does not send it.
+            "same_shot_s": _int(
+                body.get("same_shot_s", self.cfg["render"]["same_shot_s"]), 0, 600, "same shot"
+            ),
             "candidates": _int(body.get("candidates"), 1, 4096, "candidates"),
             "tint": _float(body.get("tint"), 0.0, 1.0, "tint"),
             "seed": _int(body.get("seed"), 0, 2**31 - 1, "seed"),
@@ -824,7 +829,8 @@ class Session:
             t0 = time.monotonic()
             key = (self._target_key(s["target"]), layout, target.crop, films,
                    photos and self.photos_loaded, s["max_uses_per_tile"],
-                   s["min_distance_cells"], s["candidates"], s["seed"])  # fmt: skip
+                   s["min_distance_cells"], s["same_shot_s"], s["candidates"],
+                   s["seed"])  # fmt: skip
             if self._last and self._last[0] == key:
                 a = self._last[1]
             else:
@@ -835,6 +841,7 @@ class Session:
                     s["min_distance_cells"],
                     s["candidates"],
                     s["seed"],
+                    s["same_shot_s"],
                 )
                 # Back to positions in the full index, which the thumbnails use.
                 a = replace(a, tiles=ids[a.tiles])
@@ -1284,6 +1291,7 @@ def _slider_values(r: dict[str, Any]) -> dict[str, Any]:
     return {
         "max_uses_per_tile": r["max_uses_per_tile"] or None,
         "min_distance_cells": r["min_distance_cells"],
+        "same_shot_s": r["same_shot_s"],
         "candidates": r["candidates"],
         "tint": r["tint"],
     }

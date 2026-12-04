@@ -84,6 +84,7 @@ def _match(cfg: Config, args: argparse.Namespace):
         int(r["min_distance_cells"]),
         int(r["candidates"]),
         int(r["seed"]),
+        float(r["same_shot_s"]),
     )
     print(f"library        {len(index)} tiles")
     print(describe(a, len(index)))
