@@ -228,6 +228,27 @@ def test_a_change_in_a_later_film_shows_before_old_rejects_of_the_first(project)
     assert len(dark) == 8 and all(s["film"] == "Second" and s["was"] == "ok" for s in dark)
 
 
+def test_the_defaults_the_page_resets_to_are_the_built_in_ones(server, project):
+    base, session = server
+    state = json.loads(call(base + "/api/state")[1])
+    d = state["defaults"]
+    assert d["render"] == {"max_uses_per_tile": 8, "min_distance_cells": 4,
+                           "candidates": 64, "tint": 0.15}  # fmt: skip
+    assert d["filters"] == {"min_mean_luma": 23, "max_mean_luma": 235, "max_dark_fraction": 0.85,
+                            "min_luma_std": 18, "min_sharpness": 40, "dedupe_enabled": True,
+                            "dedupe_max_distance": 10}  # fmt: skip
+    # Not what the config says: this one turned the sharpness filter off.
+    assert state["filters"]["min_sharpness"] == 0
+    # The page sends them like any slider values, and they save as such.
+    body = {**values(session), "filters": d["filters"],
+            "render": {**values(session)["render"], **d["render"]}}  # fmt: skip
+    assert call(base + "/api/filters", d["filters"])[0] == 200
+    assert call(base + "/api/save", body)[0] == 200
+    cfg = Config.load(project / "config.yaml")
+    assert cfg["prepare"]["filters"]["min_sharpness"] == 40
+    assert cfg["render"]["min_distance_cells"] == 4 and cfg["render"]["tint"] == 0.15
+
+
 def test_tile_endpoint_serves_only_listed_tiles(server):
     base, _ = server
     assert call(base + "/tile/film/scene_000000.jpg")[0] == 200

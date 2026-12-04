@@ -184,6 +184,21 @@
   .pbox .row { margin-top: 6px; flex-wrap: wrap; }
   .pbox input[type=text] { flex: 1; min-width: 0; padding: 3px 6px; border: 1px solid var(--line);
        border-radius: 6px; background: var(--bg); color: var(--ink); font: inherit; }
+  /* One slider's way back: shown only when it is off its default. Its room is kept
+     when hidden, so the slider does not shrink under the pointer while dragged. */
+  .row .todefault { padding: 0 6px; font-size: 11px; color: var(--accent); background: none;
+                    border: 1px solid transparent; border-radius: 6px; min-width: 46px; white-space: nowrap; }
+  .row .todefault:hover { border-color: var(--line); }
+  .row .todefault[hidden] { display: inline-block; visibility: hidden; }
+  /* The default's place on a slider's track, drawn on a wrapper behind it (a native
+     slider paints no background): --def runs 0..1, and the thumb's centre travels
+     from half its width to the width less half of it. */
+  .defmark { flex: 1; min-width: 0; display: flex; --def: 0; --thumb: 16px;
+    background: linear-gradient(to right, transparent calc(var(--thumb) / 2 + var(--def) * (100% - var(--thumb)) - 1px),
+      var(--muted) 0, var(--muted) calc(var(--thumb) / 2 + var(--def) * (100% - var(--thumb)) + 1px), transparent 0)
+      no-repeat center / 100% 14px; }
+  h2 .reset { float: right; padding: 1px 9px; font-size: 11px; text-transform: none; letter-spacing: 0;
+              font-weight: 500; }
   .shared { font-size: 11px; font-weight: 500; text-transform: none; letter-spacing: 0; color: var(--warn);
             margin-left: 6px; }
 </style>
@@ -239,7 +254,8 @@
     <div class="hint" id="photoshint"></div>
   </div>
 
-  <h2>Matching &amp; render</h2>
+  <h2>Matching &amp; render <button type="button" class="reset" id="resetmatch"
+    title="Put the four matching sliders back to their built-in defaults. Nothing is saved until Save.">Defaults</button></h2>
   <div class="ctl">
     <label>Target image</label>
     <div id="current"></div>
@@ -277,7 +293,8 @@
     <div class="hint">Fixes the random order the cells are filled in: same seed, same mosaic.</div>
   </div>
 
-  <h2>Prepare filters <span class="shared">shared by all projects</span></h2>
+  <h2>Prepare filters <span class="shared">shared by all projects</span> <button type="button" class="reset"
+    id="resetfilters" title="Put the filters back to their built-in defaults. Nothing is saved until Save; saved, they cut the tiles of every project.">Defaults</button></h2>
   <div class="hint small muted" style="margin:-4px 0 10px">Counts come from <code>tiles.csv</code>;
     <b>Save and apply</b> re-runs <code>prepare</code> + <code>index</code> with them.
     They belong to the film library in <code>config.yaml</code>: a change cuts the tiles of every project.</div>
@@ -773,6 +790,66 @@ function pair(id, onchange) {
 }
 function set(id, v) { $(id).value = v; if ($(id + "_r")) $(id + "_r").value = v; }
 
+// Each slider's built-in default: a mark on its track, and a "↺ value" button beside it
+// while it is off that value. Max uses counts "unlimited" in, dedupe distance "on".
+const SLIDERS = ["max_uses", "min_distance_cells", "candidates", "tint", ...FILTERS];
+function defaultOf(k) {
+  return k === "max_uses" ? state.defaults.render.max_uses_per_tile
+       : k in state.defaults.render ? state.defaults.render[k] : state.defaults.filters[k];
+}
+function offDefault(k) {
+  if (k === "max_uses" && $("unlimited").checked) return true;
+  if (k === "dedupe_max_distance" && $("dedupe_enabled").checked !== state.defaults.filters.dedupe_enabled) return true;
+  return Number($(k).value) !== defaultOf(k);
+}
+function resetSlider(k) {
+  if (k === "max_uses") {
+    $("unlimited").checked = false;
+    $("max_uses").disabled = $("max_uses_r").disabled = false;
+  }
+  if (k === "dedupe_max_distance") $("dedupe_enabled").checked = state.defaults.filters.dedupe_enabled;
+  set(k, defaultOf(k));
+  markDefaults();
+  (FILTERS.includes(k) ? updateFilters : updateMatch)();
+}
+function setupDefaults() {
+  for (const k of SLIDERS) {
+    const wrap = document.createElement("span");
+    wrap.className = "defmark"; wrap.id = k + "_mark";
+    $(k + "_r").before(wrap);
+    wrap.append($(k + "_r"));
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "todefault"; b.id = k + "_todef";
+    b.addEventListener("click", () => resetSlider(k));
+    $(k).after(b);
+  }
+  // Every slider, number field and checkbox of the panel ends up here.
+  for (const ev of ["input", "change"]) document.querySelector("aside").addEventListener(ev, markDefaults);
+}
+function markDefaults() {
+  for (const k of SLIDERS) {
+    const d = defaultOf(k), b = $(k + "_todef");
+    const r = $(k + "_r"), lo = Number(r.min), hi = Number(r.max);
+    $(k + "_mark").style.setProperty("--def", Math.min(1, Math.max(0, (d - lo) / (hi - lo))));
+    b.textContent = `↺ ${d}`;
+    b.title = `Back to the default, ${d}`;
+    b.setAttribute("aria-label", `Reset to the default, ${d}`);
+    b.hidden = !offDefault(k);
+  }
+}
+
+// The matching sliders (not seed or target), from the project or the defaults.
+function showSliders(r) {
+  $("unlimited").checked = r.max_uses_per_tile === null;
+  set("max_uses", r.max_uses_per_tile ?? state.defaults.render.max_uses_per_tile);
+  $("max_uses").disabled = $("max_uses_r").disabled = $("unlimited").checked;
+  for (const k of ["min_distance_cells", "candidates", "tint"]) set(k, r[k]);
+}
+function showFilterSliders(f) {
+  for (const k of FILTERS) set(k, f[k]);
+  $("dedupe_enabled").checked = f.dedupe_enabled;
+}
+
 // The project's values as the server holds them, into the controls.
 function showValues() {
   showProjects();
@@ -786,21 +863,18 @@ function showValues() {
   target = state.targets.includes(state.render.target) ? state.render.target : state.targets[0] ?? null;
   crops = {...state.target_crops};
   showTargets();
-  const r = state.render;
-  $("unlimited").checked = r.max_uses_per_tile === null;
-  set("max_uses", r.max_uses_per_tile ?? 8);
-  $("max_uses").disabled = $("max_uses_r").disabled = $("unlimited").checked;
-  for (const k of ["min_distance_cells", "candidates", "tint", "seed"]) set(k, r[k]);
-  const f = state.filters;
-  for (const k of FILTERS) set(k, f[k]);
-  $("dedupe_enabled").checked = f.dedupe_enabled;
+  showSliders(state.render);
+  set("seed", state.render.seed);
+  showFilterSliders(state.filters);
   $("photos_enabled").checked = state.photos.enabled;
   showPhotos();
   showFilms();
+  markDefaults();
 }
 
 async function init() {
   state = await api("/api/state");
+  setupDefaults();
   showValues();
   setupProjects();
 
@@ -843,6 +917,12 @@ async function init() {
     $("max_uses").disabled = $("max_uses_r").disabled = $("unlimited").checked; updateMatch(); });
   $("reseed").addEventListener("click", () => { set("seed", Math.floor(Math.random() * 1e6)); updateMatch(); });
   for (const k of FILTERS) pair(k, updateFilters);
+  // Only the page's controls: unsaved like any slider move, so Save keeps them and
+  // switching away offers to discard them.
+  $("resetmatch").addEventListener("click", () => {
+    showSliders(state.defaults.render); markDefaults(); updateMatch(); });
+  $("resetfilters").addEventListener("click", () => {
+    showFilterSliders(state.defaults.filters); markDefaults(); updateFilters(); });
   $("dedupe_enabled").addEventListener("change", updateFilters);
   $("photos_enabled").addEventListener("change", () => {
     showPhotos(); refreshFilmPanel(); refreshFilterTable(); updateMatch(); });
