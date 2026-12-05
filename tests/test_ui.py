@@ -1,5 +1,6 @@
 """The settings UI: preview renderer, filter re-classification and the HTTP API."""
 
+import base64
 import csv
 import io
 import json
@@ -1225,3 +1226,34 @@ def test_one_catalog_search_at_a_time_and_a_range_is_checked(server, project):
         session._catalog_lock.release()
     assert call(base + "/api/catalog/candidates", {**MATCH, "range": "no such"})[0] == 400
     assert call(base + "/api/catalog/candidates", MATCH)[0] == 400
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not installed")
+def test_the_scenes_of_a_candidate_are_read_from_its_file(server, project):
+    import subprocess
+
+    base, session = server
+    name, cells = _range_cells(session, MATCH)
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=320x180:r=10:d=4",
+         "-pix_fmt", "yuv420p", str(project / "clip.mp4")],
+        check=True,
+    )  # fmt: skip
+    # Three samples at 0, 1 and 2 s that match the range; the file is 4 s long.
+    _catalog(project, session, {"clip.mp4": cells[:3], "gone.mp4": cells[:2]})
+    body = {**MATCH, "range": name, "film": "clip.mp4"}
+    status, res = call(base + "/api/catalog/scenes", body)
+    res = json.loads(res)
+    assert status == 200, res
+    assert res["film"] == "clip.mp4" and len(res["scenes"]) == 3 and res["missing"] == 0
+    first = res["scenes"][0]
+    assert first["cells"] >= res["scenes"][-1]["cells"] and first["timecode"].count(":") == 2
+    head, data = first["image"].split(",", 1)
+    assert head == "data:image/jpeg;base64"
+    assert Image.open(io.BytesIO(base64.b64decode(data))).size[0] == 320
+
+    # Only a candidate of this range, by name: never a path.
+    assert call(base + "/api/catalog/scenes", {**body, "film": "../config.yaml"})[0] == 400
+    assert call(base + "/api/catalog/scenes", {**body, "film": ""})[0] == 400
+    status, res = call(base + "/api/catalog/scenes", {**body, "film": "gone.mp4"})
+    assert status == 409 and b"drive" in res  # in the catalog, not on disk

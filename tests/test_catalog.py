@@ -245,3 +245,11 @@ def test_the_pool_leaves_out_errors_and_entries_of_another_grid():
 def test_tiles_per_film_leaves_the_photos_out():
     assert catalog.tiles_per_film(["a"] * 10 + ["b"] * 30 + ["photos"] * 500) == 20
     assert catalog.tiles_per_film([]) == catalog.DEFAULT_TILES_PER_FILM
+
+
+def test_a_candidate_lists_its_scenes_by_the_cells_they_improve():
+    cells = _lab_cells(GREENISH, GREENISH, GREENISH, REDDISH)
+    current = np.full(4, 30.0)
+    film = _entry("film.mp4", _lab_cells(REDDISH, (10, 0, 0), GREENISH))  # at 0 s, 1 s, 2 s
+    (c,) = catalog.candidates(catalog.pool([film], grid=2), cells, current, None, 1000)
+    assert c.scenes == [(2.0, 3), (0.0, 1)]  # the green sample fills three cells

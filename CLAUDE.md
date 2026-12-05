@@ -217,6 +217,11 @@ specific to this project and wins wherever the two differ.
   `.app` inert; the server takes a non-blocking lock and answers 409 to a second
   request (`Session._catalog_lock`). A new on-demand action that can take time
   gets both, not a spinner alone.
+- **Catalog scenes are opened by name, never by path.** `/api/catalog/scenes`
+  takes a film name and accepts it only as a candidate of the range, so the
+  only files ffmpeg opens are catalog entries of `paths.catalog_dirs`. The
+  frames go back inline as `data:` URLs; there is no route that serves a file
+  of a catalog folder.
 - **Heatmap labels say `dE`, not `ΔE`:** Pillow's built-in font has no Δ or ≥
   glyph. Terminal output keeps `ΔE`.
 
