@@ -147,6 +147,7 @@ uv run mosaic index                     # 3: colour index, only films that chang
 uv run mosaic coverage                  #    which target colours the library lacks
 uv run mosaic scout FILM...             #    which of them a film would add, before extract
 uv run mosaic profile [FILM...]          #    which colour ranges each film supplies, no target
+uv run mosaic catalog [--match]         #    the same for every film in paths.catalog_dirs
 uv run mosaic render                    # 4: everything in output/<project>/
 uv run mosaic ui                        #    tune the settings with a live preview
 uv run mosaic projects                  #    the projects, the active one marked
@@ -379,6 +380,46 @@ What it does not say:
   a given cell; that is what `scout` answers, for a target.
 - Shares count tiles, and tiles come from scene changes: a film with many short
   cuts in one setting weighs that setting more.
+
+### Every film in a folder: the catalog
+
+`scout` and `profile` take the films you name. `catalog` takes every film in the
+folders listed in `config.yaml`, so a collection of hundreds of films can be
+searched for the colours a target needs:
+
+```yaml
+paths:
+  catalog_dirs: [/Volumes/Films, ~/Movies]   # subfolders included
+```
+
+```sh
+uv run mosaic catalog                          # sample what is new, list every film's colours
+uv run mosaic catalog --range blue --limit 20  # the 20 films with the most blue
+uv run mosaic catalog --match --limit 20       # the 20 that add most to the project's target
+uv run mosaic catalog --no-scan --match        # from the catalog alone, drive not attached
+```
+
+Sampling is the slow part, about 3 s per film, and it does not depend on the
+target. So `catalog` samples each film once, like `scout` (60 frames by default,
+`--samples`), and keeps the usable samples in `work/catalog/`. A later run
+samples only what is new: a film whose file changed, a run that asks for more
+samples than a film was sampled with, or settings that change the samples
+(`index.grid`, the tile shape, the crop and filters of `prepare`). A film that
+leaves the folder leaves the catalog; a film that cannot be read is noted and not
+tried again until its file changes. An interrupted run keeps every film it has
+finished.
+
+Without `--match` the list is `profile`'s, estimated from the samples and ranked
+with `--range`. `--match` ranks the films for the project's target like `scout`
+(`--target` for another image), by the ΔE they gain over its poorly covered
+cells, `--range` limiting those to some colour ranges. Films already in the
+library are marked `(in the library)`. Add the films that help to `sources` and
+run `extract`, `prepare` and `index` as for any film.
+
+How many samples are enough: a colour that fills 5 % of a film is found by 60
+samples 95 times in 100, one that fills 1 % only about half the time. 60 serve to
+rank a large folder; `--samples 200` on the next run samples every film again,
+more closely.
 
 ### Adding a film
 

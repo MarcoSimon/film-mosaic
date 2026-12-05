@@ -13,6 +13,7 @@ paths:
   output_dir: output    # one folder per project: mosaic.tif, strips/, preview, proof, coverage
   photos_dir: photos    # your own photos, subfolders included (see photos.enabled in a project)
   target_dir: targets   # the target images, shared by every project
+  catalog_dirs: []      # folders of candidate films for `mosaic catalog`, e.g. [/Volumes/Films]
 
 tile:
   width_mm: 60          # nominal; sensible range 50-80
