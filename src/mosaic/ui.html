@@ -17,7 +17,10 @@
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--ink); }
   .app { display: grid; grid-template-columns: 330px 1fr; min-height: 100vh; }
-  aside { background: var(--panel); border-right: 1px solid var(--line); padding: 18px 18px 90px;
+  /* The save bar is fixed over the sidebar's foot and grows with a job's progress or a
+     confirmation: --savebar-h (set from its real height) keeps the last control above it. */
+  aside { background: var(--panel); border-right: 1px solid var(--line);
+          padding: 18px 18px calc(var(--savebar-h, 72px) + 18px);
           position: sticky; top: 0; height: 100vh; overflow-y: auto; }
   main { padding: 18px 24px 40px; min-width: 0; }
   h1 { font-size: 17px; margin: 0 0 2px; }
@@ -1107,6 +1110,10 @@ function setupDefaults() {
   // Every slider, number field and checkbox of the panel ends up here.
   for (const ev of ["input", "change"]) document.querySelector("aside").addEventListener(ev, markDefaults);
 }
+// The save bar grows while a job runs; the sidebar's padding follows its height.
+const savebar = document.querySelector(".savebar");
+new ResizeObserver(() => document.documentElement.style.setProperty(
+  "--savebar-h", `${savebar.offsetHeight}px`)).observe(savebar);
 function markDefaults() {
   for (const k of SLIDERS) {
     const d = defaultOf(k), b = $(k + "_todef");
