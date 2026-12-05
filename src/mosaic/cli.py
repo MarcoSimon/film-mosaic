@@ -266,9 +266,23 @@ def cmd_catalog(cfg: Config, args: argparse.Namespace) -> None:
         for r in runs:
             if r.error is None:
                 scout.compare(r, target, library_best, bad, args.range)
-        runs.sort(key=lambda r: (r.error is not None, -r.gain))
+        # A film that improves nothing is left out: with many films and no gain, a
+        # list of them all would only be sorted by name.
+        helping = sorted((r for r in runs if r.gain > 0), key=lambda r: -r.gain)
+        unreadable = sum(r.error is not None for r in runs)
+        scope = " of these ranges" if args.range else ""
+        print(
+            f"\n{len(helping)} of {len(runs)} film(s) improve poorly covered cells{scope}"
+            + (f"; {unreadable} could not be read" if unreadable else "")
+        )
+        if not helping:
+            print(
+                "None of them would help this target there. Without --match, --range ranks"
+                "\nthe films by their share of a colour range, which shows what they offer."
+            )
+            return
         print()
-        print(scout.report(runs[:limit], args.samples, args.range, args.top))
+        print(scout.report(helping[:limit], args.samples, args.range, args.top))
         print(
             "\nAn estimate like 'scout': even time steps, no sharpness filter or dedupe, the"
             "\nbest possible match before the repetition rules. Ranked by the ΔE gained over"
