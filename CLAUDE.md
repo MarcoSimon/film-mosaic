@@ -231,7 +231,10 @@ specific to this project and wins wherever the two differ.
   takes a film name and accepts it only as a candidate of the range, so the
   only files ffmpeg opens are catalog entries of `paths.catalog_dirs`. The
   frames go back inline as `data:` URLs; there is no route that serves a file
-  of a catalog folder.
+  of a catalog folder. The frames beside a sample (`catalog.neighbours`) fill a
+  film with few matching samples up to `SCENE_PICTURES` seeks, never more, so
+  the request takes no longer than one with twelve samples; they are shown,
+  never counted in a candidate's value.
 - **Heatmap labels say `dE`, not `ΔE`:** Pillow's built-in font has no Δ or ≥
   glyph. Terminal output keeps `ΔE`.
 

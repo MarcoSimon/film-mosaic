@@ -1172,24 +1172,37 @@ class Session:
             if not c.entry.path.is_file():
                 raise Conflict(f"{film} cannot be read: is the drive of its folder attached?")
             shown = c.scenes[:SCENES_SHOWN]
-            frames = catalog.scenes(c.entry, [t for t, _ in shown])
+            times = [t for t, _ in shown]
+            near = catalog.neighbours(times, c.entry.duration)
+            frames = iter(catalog.scenes(c.entry, times + [n for ns in near for n in ns]))
+            centres = [next(frames) for _ in times]
+            sides = [[next(frames) for _ in ns] for ns in near]
         finally:
             self._catalog_lock.release()
+
+        def picture(t: float, img: Image.Image) -> dict[str, Any]:
+            return {
+                "time": t,
+                "timecode": timecode(t)[:8],
+                "image": "data:image/jpeg;base64,"
+                + base64.b64encode(_jpeg(img, 80)).decode("ascii"),
+            }
+
+        scenes = []
+        for (t, n), img, ns, imgs in zip(shown, centres, near, sides, strict=True):
+            if img is None:
+                continue
+            beside = [
+                {**picture(x, im), "offset": round(x - t, 1)}
+                for x, im in zip(ns, imgs, strict=True)
+                if im is not None
+            ]
+            scenes.append({**picture(t, img), "cells": n, "neighbours": beside})
         return {
             "film": film,
             "range": name,
-            "scenes": [
-                {
-                    "time": t,
-                    "timecode": timecode(t)[:8],
-                    "cells": n,
-                    "image": "data:image/jpeg;base64,"
-                    + base64.b64encode(_jpeg(img, 80)).decode("ascii"),
-                }
-                for (t, n), img in zip(shown, frames, strict=True)
-                if img is not None
-            ],
-            "missing": sum(img is None for img in frames),
+            "scenes": scenes,
+            "missing": sum(img is None for img in centres),
             "more": max(0, len(c.scenes) - len(shown)),
         }
 

@@ -1138,7 +1138,7 @@ def test_a_project_changed_outside_the_page_is_picked_up(server, project):
 # ------------------------------------------------------------------- catalog
 
 
-def _catalog(project, session, films):
+def _catalog(project, session, films, duration=3600.0):
     """Catalog entries for the project folder itself, as ``mosaic catalog`` writes them.
 
     ``films`` maps a file name to the features of its samples.
@@ -1153,7 +1153,7 @@ def _catalog(project, session, films):
     for name, features in films.items():
         f = np.asarray(features, dtype=np.float32)
         entry = catalog.Entry(
-            project / name, name, 3600.0, len(f), np.arange(len(f), dtype=float), f,
+            project / name, name, duration, len(f), np.arange(len(f), dtype=float), f,
             f.reshape(len(f), -1, 3).mean(axis=1), 1.0,
         )  # fmt: skip
         catalog.write_entry(catalog.entry_file(store, name), entry, stat, {})
@@ -1240,7 +1240,7 @@ def test_the_scenes_of_a_candidate_are_read_from_its_file(server, project):
         check=True,
     )  # fmt: skip
     # Three samples at 0, 1 and 2 s that match the range; the file is 4 s long.
-    _catalog(project, session, {"clip.mp4": cells[:3], "gone.mp4": cells[:2]})
+    _catalog(project, session, {"clip.mp4": cells[:3], "gone.mp4": cells[:2]}, duration=4.0)
     body = {**MATCH, "range": name, "film": "clip.mp4"}
     status, res = call(base + "/api/catalog/scenes", body)
     res = json.loads(res)
@@ -1251,6 +1251,12 @@ def test_the_scenes_of_a_candidate_are_read_from_its_file(server, project):
     head, data = first["image"].split(",", 1)
     assert head == "data:image/jpeg;base64"
     assert Image.open(io.BytesIO(base64.b64decode(data))).size[0] == 320
+    # Beside the samples (0, 1, 2 s), frames 2 s away: only 3 s is in the film and
+    # on no other sample (4 s is past the end, 0 s and 2 s are samples).
+    beside = {sc["time"]: [n["offset"] for n in sc["neighbours"]] for sc in res["scenes"]}
+    assert beside == {0.0: [], 1.0: [2.0], 2.0: []}
+    (one,) = [sc for sc in res["scenes"] if sc["time"] == 1.0]
+    assert one["neighbours"][0]["image"].startswith("data:image/jpeg;base64,")
 
     # Only a candidate of this range, by name: never a path.
     assert call(base + "/api/catalog/scenes", {**body, "film": "../config.yaml"})[0] == 400

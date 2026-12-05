@@ -255,6 +255,17 @@ def test_a_candidate_lists_its_scenes_by_the_cells_they_improve():
     assert c.scenes == [(2.0, 3), (0.0, 1)]  # the green sample fills three cells
 
 
+def test_neighbours_fill_up_few_scenes_and_never_repeat_a_frame():
+    # One sample: two each side; three: one each side; six fill twelve on their own.
+    assert catalog.neighbours([100.0], 3600) == [[96.0, 98.0, 102.0, 104.0]]
+    assert catalog.neighbours([10.0, 50.0, 90.0], 3600) == [[8.0, 12.0], [48.0, 52.0], [88.0, 92.0]]
+    assert catalog.neighbours([float(t) for t in range(0, 600, 100)], 3600) == [[]] * 6
+    assert catalog.neighbours([], 3600) == []
+    # Not before the start or after the end, and not onto another sample.
+    assert catalog.neighbours([1.0], 4.5) == [[3.0]]
+    assert catalog.neighbours([0.0, 1.0, 2.0], 4.0) == [[], [3.0], []]
+
+
 def test_no_list_samples_and_prints_no_list(films, capsys):
     main(["-c", str(films / "config.yaml"), "catalog", "--samples", "4", "--no-list"])
     out = capsys.readouterr().out

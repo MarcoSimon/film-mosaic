@@ -131,6 +131,8 @@
        background: var(--bg); color: var(--ink); font: inherit; }
   .addform .row { margin-top: 8px; gap: 8px; }
   .cands tr.scenes img { object-fit: contain; background: #000; }
+  .cands tr.scenes figure.hit img { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .cands tr.scenes figure.near { opacity: .8; }
   /* A search that takes a moment locks the page, so clicks cannot pile up requests. */
   .lock { position: fixed; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center;
           background: color-mix(in srgb, var(--bg) 60%, transparent); cursor: wait; }
@@ -644,9 +646,18 @@ async function showScenes(button, range) {
                    r.missing ? `${r.missing} could not be read` : ""].filter(Boolean).join(" · ");
     const row = document.createElement("tr");
     row.className = "scenes";
-    row.innerHTML = `<td colspan="5"><div class="samples">${r.scenes.map((sc) => `<figure>
-      <img src="${sc.image}" alt="${esc(film)} at ${sc.timecode}">
-      <figcaption>${sc.timecode} · ${sc.cells} cells</figcaption></figure>`).join("")}</div>
+    // A sample (outlined) among the frames a few seconds beside it: those are not
+    // measured, only shown, so a film matching with one or two samples shows more.
+    const near = (n) => `<figure class="near"><img src="${n.image}" alt="${esc(film)} at ${n.timecode}">
+      <figcaption>${n.timecode} · ${n.offset > 0 ? "+" : "−"}${Math.abs(n.offset)} s</figcaption></figure>`;
+    const scene = (sc) => sc.neighbours.filter((n) => n.offset < 0).map(near).join("")
+      + `<figure class="hit"><img src="${sc.image}" alt="${esc(film)} at ${sc.timecode}">
+      <figcaption>${sc.timecode} · ${sc.cells} cells</figcaption></figure>`
+      + sc.neighbours.filter((n) => n.offset > 0).map(near).join("");
+    const beside = r.scenes.some((sc) => sc.neighbours.length)
+      ? "Outlined: the samples that match; beside them the frames a few seconds before and after." : "";
+    row.innerHTML = `<td colspan="5"><div class="samples">${r.scenes.map(scene).join("")}</div>
+      ${beside ? `<div class="small muted">${beside}</div>` : ""}
       ${notes ? `<div class="small muted">${notes}</div>` : ""}</td>`;
     tr.after(row);
     button.textContent = "Hide scenes";
