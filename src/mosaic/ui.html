@@ -36,6 +36,15 @@
   input[type=range] { flex: 1; accent-color: var(--accent); min-width: 0; }
   input[type=number], select { width: 84px; padding: 3px 6px; border: 1px solid var(--line);
        border-radius: 6px; background: var(--bg); color: var(--ink); font: inherit; }
+  /* The browser's own arrow sits flush against the right edge: draw one with room. */
+  select { appearance: none; -webkit-appearance: none; padding-right: 26px;
+       background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%),
+                         linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+       background-position: right 13px center, right 8px center;
+       background-size: 5px 5px; background-repeat: no-repeat; }
+  /* One focus style for every field, the film search's: the default ring is white in dark mode. */
+  input[type=number]:focus, input[type=text]:focus, select:focus { outline: none;
+       border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent); }
   .dpi { display: flex; gap: 6px; }
   .dpi select { flex: 1; width: auto; }
   .check { font-weight: 400; display: inline-flex; gap: 5px; align-items: center; }
@@ -184,7 +193,7 @@
   .zoom .stage.full img { max-width: none; max-height: none; cursor: zoom-out; }
   code { font-size: 12px; background: var(--bg); padding: 1px 5px; border-radius: 4px; }
   .projects { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 10px 0 4px; }
-  .projects select { flex: 1 1 100%; width: auto; min-width: 0; padding: 5px 8px; font-weight: 600; }
+  .projects select { flex: 1 1 100%; width: auto; min-width: 0; padding: 5px 26px 5px 8px; font-weight: 600; }
   #cfgpath { overflow-wrap: anywhere; }
   .projects button, .pbox button { padding: 3px 9px; font-size: 12px; }
   .pbox { margin: 6px 0 4px; font-size: 12px; }
