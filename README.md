@@ -494,6 +494,12 @@ Films* sums up how many films are in the mosaic; **Choose …** opens a panel
 above the preview with every film, a search field and All/None buttons that act
 on the films the search shows. Each film says how many of its tiles the current
 mosaic uses and in how many cells, which points out the films that add little.
+*Sort* orders the list by name, tiles used, cells in the mosaic, tiles in the
+library, the share of its tiles used, or switched on first, each either way
+(↑/↓); name A → Z is the default, and the browser keeps the last choice. A
+switched-off film has no use to sort by and stays at the end. The list follows
+a new match, except while the pointer or the keyboard is in it, so a film never
+moves away under a click.
 The preview leaves a switched-off film out at once; **Save** lists it under
 `films_off` in the project file, so `mosaic render` and `mosaic coverage` leave
 it out of that project's mosaic too:

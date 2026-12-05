@@ -174,7 +174,9 @@ specific to this project and wins wherever the two differ.
   switch therefore needs no reload. The page keeps the choice in its own
   `filmOn` and shows it in a panel built for a hundred films (search,
   All/None on the shown ones, per-film use from `match`'s `films`); the panel
-  is rebuilt only on open, search and All/None, so a click keeps focus. The
+  is rebuilt only on open, search, a new order and All/None, so a click keeps
+  focus; a new match re-sorts it only while neither pointer nor focus is in the
+  list (`resortFilmPanel`). The order lives in `localStorage`, not the config. The
   photo switch is live the same way once the photos are prepared.
   `config.save_films_off` writes the switch into the project, with ruamel.yaml.
 - **libvips stores resolution in pixels per mm**, not dpi (`render.open_canvas`

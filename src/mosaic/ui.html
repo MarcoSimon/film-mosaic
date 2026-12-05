@@ -60,6 +60,8 @@
   .ftools input[type=search]::placeholder { color: var(--muted); }
   .ftools input[type=search]:focus { outline: none; border-color: var(--accent);
        box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent); }
+  .ftools select { width: auto; }
+  .ftools .fdir { min-width: 34px; padding: 4px 8px; }
   .fgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 4px 14px;
            max-height: 50vh; overflow-y: auto; }
   .fgrid label { display: flex; gap: 7px; align-items: flex-start; font-weight: 400; min-width: 0;
@@ -419,6 +421,11 @@
     <div class="ghead"><h3>Films</h3><span class="small muted" id="filmcount"></span>
       <button type="button" id="fclose">Close</button></div>
     <div class="ftools"><input type="search" id="filmsearch" placeholder="Search films" aria-label="Search films">
+      <label class="small muted" for="fsort">Sort</label><select id="fsort">
+        <option value="name">Name</option><option value="used">Tiles used</option>
+        <option value="cells">Cells in the mosaic</option><option value="tiles">Tiles in the library</option>
+        <option value="share">Share of its tiles used</option><option value="on">Switched on</option></select>
+      <button type="button" class="fdir" id="fdir"></button>
       <button type="button" id="fall">All</button><button type="button" id="fnone">None</button></div>
     <div class="hint note" id="fnote"></div>
     <div class="fgrid" id="fgrid"></div>
@@ -537,7 +544,7 @@ const updateMatch = runner(async () => {
   try {
     result = await api("/api/match", matchBody());
     targetInfo[result.target.name] = result.target;
-    showLayout(result.layout); showMatch(); refreshFilmPanel(); drawFrame(); showFit();
+    showLayout(result.layout); showMatch(); resortFilmPanel(); drawFrame(); showFit();
   }
   finally { $("busy").classList.remove("on"); }
 });
@@ -1210,6 +1217,10 @@ async function init() {
   $("filmsopen").addEventListener("click", openFilms);
   $("fclose").addEventListener("click", closeFilms);
   $("filmsearch").addEventListener("input", showFilmPanel);
+  $("fsort").addEventListener("change", () => { filmSort.key = $("fsort").value; saveFilmSort(); showFilmPanel(); });
+  $("fdir").addEventListener("click", () => {
+    filmSort.desc = !filmSort.desc; saveFilmSort(); showFilmPanel(); });
+  showFilmSort();
   $("fall").addEventListener("click", () => setShownFilms(true));
   $("fnone").addEventListener("click", () => setShownFilms(false));
   $("unlimited").addEventListener("change", () => {
@@ -1441,17 +1452,73 @@ function filmUse(f) {
   return `${u.tiles} of ${f.tiles} tiles used · ${u.cells} cells`;
 }
 
-// The panel's list is rebuilt only when it opens, the search changes or All/None
-// is used; a click or a new match result updates it in place, so keyboard focus stays.
+// How the panel orders the films, kept in the browser across visits: name A to Z
+// unless chosen otherwise. Ties go by name; for the numbers of the current match
+// (used, cells, share) a film that is off or not indexed yet has none and stays at
+// the end either way, so it never heads an ascending list.
+const FILM_SORTS = ["name", "used", "cells", "tiles", "share", "on"];
+const filmSort = (() => {
+  try {
+    const s = JSON.parse(localStorage.getItem("mosaic.filmSort"));
+    if (s && FILM_SORTS.includes(s.key)) return {key: s.key, desc: !!s.desc};
+  } catch (e) { /* no or broken setting: the default */ }
+  return {key: "name", desc: false};
+})();
+function saveFilmSort() {
+  try { localStorage.setItem("mosaic.filmSort", JSON.stringify(filmSort)); } catch (e) { /* private mode */ }
+  showFilmSort();
+}
+function showFilmSort() {
+  $("fsort").value = filmSort.key;
+  const label = filmSort.key === "name" ? (filmSort.desc ? "Z → A" : "A → Z")
+    : filmSort.key === "on" ? (filmSort.desc ? "off first" : "on first")
+    : filmSort.desc ? "highest first" : "lowest first";
+  $("fdir").textContent = filmSort.desc ? "↓" : "↑";
+  $("fdir").title = `Order: ${label}`;
+  $("fdir").setAttribute("aria-label", `Sort order: ${label}`);
+}
+function filmSortValue(f) {
+  const k = filmSort.key;
+  if (k === "tiles") return f.tiles;
+  if (k === "on") return filmOn[f.slug] ? 0 : 1;
+  if (!filmOn[f.slug] || !f.tiles) return null;  // no number: at the end
+  const u = result && result.films ? result.films[f.slug] : null;
+  if (k === "used") return u ? u.tiles : 0;
+  if (k === "cells") return u ? u.cells : 0;
+  return u ? u.tiles / f.tiles : 0;
+}
+const byName = (a, b) => a.name.localeCompare(b.name, undefined, {sensitivity: "base", numeric: true});
+function sortedFilms(films) {
+  if (filmSort.key === "name") return [...films].sort((a, b) => filmSort.desc ? byName(b, a) : byName(a, b));
+  const v = new Map(films.map((f) => [f.slug, filmSortValue(f)]));
+  return [...films].sort((a, b) => {
+    const x = v.get(a.slug), y = v.get(b.slug);
+    if (x === null || y === null) return x === y ? byName(a, b) : x === null ? 1 : -1;
+    return (filmSort.desc ? y - x : x - y) || byName(a, b);
+  });
+}
+// A new match changes the numbers a sort may go by; the list follows them, except
+// while the pointer or the keyboard is in it, so a film never moves away under a click.
+function resortFilmPanel() {
+  const grid = $("fgrid");
+  if (!$("filmpanel").hidden && !["name", "tiles"].includes(filmSort.key)
+      && !grid.matches(":hover") && !grid.contains(document.activeElement)) showFilmPanel();
+  else refreshFilmPanel();
+}
+
+// The panel's list is rebuilt when it opens, the search or the order changes and
+// All/None is used; a click updates it in place, so keyboard focus stays.
 function showFilmPanel() {
   if ($("filmpanel").hidden) return;
-  const shownFilms = state.films.filter(filmMatches);
+  const shownFilms = sortedFilms(state.films.filter(filmMatches));
+  const top = $("fgrid").scrollTop;
   $("fall").textContent = shownFilms.length < state.films.length ? "All shown" : "All";
   $("fnone").textContent = shownFilms.length < state.films.length ? "None of these" : "None";
   $("fgrid").innerHTML = shownFilms.map((f) => `<label title="${esc(f.name)}"><input type="checkbox"
       data-slug="${esc(f.slug)}"><span class="txt"><span class="name">${esc(f.name)}</span>
       <span class="use muted small"></span></span></label>`).join("")
     || '<div class="muted">No film matches the search.</div>';
+  $("fgrid").scrollTop = top;
   for (const b of $("fgrid").querySelectorAll("input")) b.addEventListener("change", () => {
     filmOn[b.dataset.slug] = b.checked; $("fnote").textContent = "";
     showFilmSummary(); refreshFilmPanel(); refreshFilterTable(); updateMatch(); });
