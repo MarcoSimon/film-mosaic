@@ -267,8 +267,11 @@ the catalog films that would make it better, best first: the same estimate as
 `mosaic catalog --match`, for the mosaic the page shows, its switched-off films
 included: *Switch on* puts one into the mosaic like its box under Films (unsaved
 until you Save) and searches the range again. *Scenes* shows what in a film it
-is: the frames of its samples that improve the range most (up to 12), read from
-the film again, so its drive must be attached. Tick films and *Add the ticked
+is: the frames of its samples that improve the range most (up to 12, outlined),
+read from the film again, so its drive must be attached. A film that matches
+with only a few samples also shows the frames 2 and 4 seconds beside them,
+mostly the same shot, up to about 12 pictures in all; those are only shown,
+not measured. Tick films and *Add the ticked
 films to the library* to take them in: each gets a name for `sources` (proposed
 from its file name, editable), is switched on in this project and listed under
 `films_off` in every other one, so their mosaics stay as they were, and a job

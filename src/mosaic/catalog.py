@@ -380,6 +380,40 @@ def suggest_name(name: str) -> str:
 
 
 SCENE_WIDTH = 320  # px of a scene shown for a candidate
+SCENE_PICTURES = 12  # pictures a candidate's scenes are filled up to with neighbours
+NEIGHBOUR_STEP = 2.0  # s between a sample and the frames shown beside it
+NEIGHBOURS_MOST = 2  # neighbours on each side of a sample, at most
+
+
+def neighbours(
+    times: list[float],
+    duration: float,
+    pictures: int = SCENE_PICTURES,
+    step: float = NEIGHBOUR_STEP,
+    most: int = NEIGHBOURS_MOST,
+) -> list[list[float]]:
+    """Frames beside each sample, so a film with few matching samples shows more.
+
+    With 60 samples a film is seen once every minute or two, and most candidates
+    match with one to three of them. The frames a few seconds before and after
+    a sample are mostly the same shot, so they show what the film has there
+    without sampling it again; they are not measured, only shown. As many per
+    side as keep the total near ``pictures``: none once the samples fill it.
+    A neighbour outside the film, or as close to another sample as half a
+    step, is left out, so no frame is shown twice.
+    """
+    if not times:
+        return []
+    k = min(most, max(0, (pictures - len(times)) // (2 * len(times))))
+    out = []
+    for t in times:
+        near = []
+        for i in [*range(-k, 0), *range(1, k + 1)]:
+            n = t + i * step
+            if 0 <= n < duration and all(abs(n - s) >= step / 2 for s in times):
+                near.append(n)
+        out.append(near)
+    return out
 
 
 def scenes(e: Entry, times: list[float], width: int = SCENE_WIDTH) -> list[Image.Image | None]:
