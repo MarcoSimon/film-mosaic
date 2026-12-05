@@ -16,7 +16,7 @@
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--ink); }
-  .app { display: grid; grid-template-columns: 350px 1fr; min-height: 100vh; }
+  .app { display: grid; grid-template-columns: 360px 1fr; min-height: 100vh; }
   /* The save bar is fixed over the sidebar's foot and grows with a job's progress or a
      confirmation: --savebar-h (set from its real height) keeps the last control above it. */
   aside { background: var(--panel); border-right: 1px solid var(--line);
@@ -74,7 +74,7 @@
            background: var(--bg); color: var(--ink); cursor: pointer; }
   button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
   button:disabled { opacity: .5; cursor: default; }
-  .savebar { position: fixed; bottom: 0; left: 0; width: 350px; padding: 12px 18px;
+  .savebar { position: fixed; bottom: 0; left: 0; width: 360px; padding: 12px 18px;
              background: var(--panel); border-top: 1px solid var(--line); border-right: 1px solid var(--line); }
   .savebar .msg { margin-top: 6px; font-size: 12px; }
   .savebar .buttons { display: flex; flex-wrap: wrap; gap: 6px; }
