@@ -257,6 +257,8 @@ def cmd_catalog(cfg: Config, args: argparse.Namespace) -> None:
         f"{result.sampled} sampled now"
         + (f", {result.missing} not sampled yet (--no-scan)" if result.missing else "")
     )
+    if args.no_list:
+        return
     limit = args.limit or None
     if args.match:
         _catalog_match(cfg, args, result.entries, limit)
@@ -489,6 +491,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--limit", type=int, default=0, help="films shown (default: all)")
     sp.add_argument(
         "--no-scan", action="store_true", help="sample nothing, list what the catalog holds"
+    )
+    sp.add_argument(
+        "--no-list", action="store_true", help="sample what is new, list nothing (for the page)"
     )
     sp.set_defaults(func=cmd_catalog)
 

@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -38,7 +39,7 @@ from .config import PHOTOS_SLUG, Config, Layout, slugify
 from .index import mean_lab
 from .matching import delta_e
 from .profile import Profile, profile
-from .scout import MIN_GAIN, TILE_WIDTH, grab_frame, sample_film
+from .scout import MIN_GAIN, TILE_WIDTH, bar_label, grab_frame, sample_film
 
 CATALOG_SAMPLES = 60
 # Tiles a film yields, to scale its samples to tiles while the library has no film.
@@ -194,7 +195,9 @@ def scan(cfg: Config, n: int = CATALOG_SAMPLES, update: bool = True) -> Scan:
             out.entries += stored(cfg, folder)
             continue
         keep = set()
-        for name, path in tqdm(videos(folder), desc=f"catalog {folder.name[:30]}", unit="film"):
+        for name, path in tqdm(
+            videos(folder), desc=f"catalog {bar_label(folder.name)}", unit="film"
+        ):
             f = entry_file(store, name)
             keep.add(f.name)
             stat = path.stat()
@@ -368,6 +371,12 @@ def candidates(
         )
     out.sort(key=lambda c: (-c.value, c.after - c.before, c.entry.name))
     return out
+
+
+def suggest_name(name: str) -> str:
+    """A source name for a catalog file: its stem without a trailing " HD" tag."""
+    stem = Path(name).stem
+    return re.sub(r"\s+HD$", "", stem, flags=re.IGNORECASE).strip() or stem
 
 
 SCENE_WIDTH = 320  # px of a scene shown for a candidate

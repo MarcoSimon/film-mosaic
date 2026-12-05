@@ -29,6 +29,7 @@ import hashlib
 import io
 import json
 import re
+import shutil
 import sys
 import threading
 import time
@@ -57,14 +58,18 @@ from .config import (
     Layout,
     Source,
     TargetCrop,
+    add_sources,
     compute_layout,
+    edit_films_off,
     list_projects,
     project_path,
     project_slug,
+    remove_sources,
     save_films_off,
     save_project_choice,
     save_settings,
     save_target_crops,
+    slugify,
 )
 from .extract import timecode
 from .imaging import lab_to_rgb
@@ -88,6 +93,8 @@ IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp"}
 SAMPLES_PER_REASON = 8
 MAX_BODY = 64 * 1024
 CANDIDATES_SHOWN = 15  # films listed for a colour range, best first
+ADD_AT_ONCE = 10  # catalog films one job adds to the library
+FILM_MB = 200  # disk a film takes as frames and tiles, about: what the page warns of
 SCENES_SHOWN = 12  # pictures of a candidate's scenes, those improving the most cells first
 MAX_UPLOAD = 200 * 1024 * 1024
 MAX_UPLOAD_PIXELS = 400_000_000  # Pillow's own bomb check is off (imaging.py)
@@ -183,6 +190,9 @@ class Session:
         # One catalog search at a time: a second is refused, never queued.
         self._catalog_lock = threading.Lock()
         self._catalog: tuple[tuple[Any, ...], catalog.Pool] | None = None
+        # Films a running job adds: source names, and per project the films_off names
+        # written for them, to take back if the job does not get them into the index.
+        self._adding: tuple[list[str], dict[Path, list[str]]] | None = None
         self.broken: str | None = None
         self.generation = 0  # counts reloads, so the page knows to refresh
         # Counts loads of the project's values from outside the page (another
@@ -1033,10 +1043,115 @@ class Session:
                     "usable": len(c.entry.features),
                     "duration": c.entry.duration,
                     "library": c.entry.library_slug,
+                    "suggest": catalog.suggest_name(c.entry.name),
                 }
                 for c in found[:CANDIDATES_SHOWN]
             ],
+            "disk_free_mb": self._disk_free_mb(),
+            "film_mb": FILM_MB,
         }
+
+    def _disk_free_mb(self) -> int | None:
+        try:
+            return shutil.disk_usage(self.cfg.work_dir if self.cfg.work_dir.exists()
+                                     else self.cfg.base_dir).free // 2**20  # fmt: skip
+        except OSError:
+            return None
+
+    def add_films(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Add catalog films to the library and start extract, prepare and index for them.
+
+        ``films`` lists ``{"film": <catalog name>, "name": <source name>}``. A film is
+        named as the catalog knows it, never by path. Each becomes a source in
+        config.yaml, on in this project and listed under ``films_off`` in every other
+        one, so their mosaics stay as they are. If the job does not get a film into
+        the index (failed or cancelled), ``_after_step`` takes all of it back.
+        """
+        items = body.get("films")
+        if not isinstance(items, list) or not items:
+            raise ValueError("films: name at least one film of the catalog")
+        if len(items) > ADD_AT_ONCE:
+            raise ValueError(f"at most {ADD_AT_ONCE} films at once")
+        with self._apply_lock:
+            if self.jobs.running:
+                raise Conflict("a job is already running")
+            self._check_project(body)
+            if self.broken:
+                raise Conflict(f"{self.broken}, before adding films")
+            if self.describe(self.layout)["needs_prepare"]:
+                raise Conflict(
+                    "the library's tiles are cut for another wallpaper size than this "
+                    "project's: run Save and apply first, then add films"
+                )
+            entries = {e.name: e for e in catalog.load(self._catalog_cfg())}
+            sources = self.cfg.sources()
+            taken = {s.slug for s in sources} | {PHOTOS_SLUG}
+            names, slugs, paths = [], [], []
+            for item in items:
+                film = item.get("film") if isinstance(item, dict) else None
+                e = entries.get(film) if isinstance(film, str) else None
+                if e is None:
+                    raise ValueError(f"{film!r} is no film of the catalog")
+                if e.in_library or e.path in paths:
+                    raise ValueError(f"{film} is in the library already")
+                if e.error:
+                    raise ValueError(f"{film} cannot be read as a video: {e.error}")
+                if not e.path.is_file():
+                    raise Conflict(f"{film} cannot be read: is the drive of its folder attached?")
+                name = _source_name(item.get("name"))
+                slug = slugify(name)
+                if slug in taken:
+                    raise ValueError(f"the name {name!r} is taken by another source")
+                taken.add(slug)
+                names.append(name)
+                slugs.append(slug)
+                paths.append(e.path)
+            add_sources(self.config_path, list(zip(names, paths, strict=True)))
+            off: dict[Path, list[str]] = {}
+            for slug in list_projects(self.cfg.base_dir):
+                path = project_path(self.cfg.base_dir, slug)
+                if slug == self.cfg.project:  # a name left over there must not hide it
+                    edit_films_off(path, remove=names)
+                elif added := edit_films_off(path, add=names):
+                    off[path] = added
+            self._adding = (names, off)
+            self._index_stamp = self.index_stamp()
+            # Written by the page: not a change from outside for ``refresh``.
+            self._seen = self.disk_stamp() or self._seen
+            try:
+                job = self.jobs.start(["extract-films", "prepare-films", "index"], slugs)
+            except (JobBusy, ValueError) as exc:
+                self._take_back()
+                raise Conflict(str(exc)) from exc
+            return {"job": job, "added": names}
+
+    def _take_back(self) -> None:
+        """Undo what ``add_films`` wrote: the sources and their films_off names."""
+        if self._adding is None:
+            return
+        names, off = self._adding
+        self._adding = None
+        with contextlib.suppress(OSError, YAMLError):
+            remove_sources(self.config_path, names)
+            for path, added in off.items():
+                edit_films_off(path, remove=added)
+        self._seen = self.disk_stamp() or self._seen
+
+    def update_catalog(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Sample the films new to the catalog folders, as ``mosaic catalog`` does."""
+        with self._apply_lock:
+            if self.jobs.running:
+                raise Conflict("a job is already running")
+            try:
+                folders = self._catalog_cfg().catalog_dirs
+            except SystemExit as exc:
+                raise ValueError(str(exc)) from exc
+            if not folders:
+                raise ValueError("no catalog folders: set paths.catalog_dirs in config.yaml")
+            try:
+                return {"job": self.jobs.start(["catalog"])}
+            except JobBusy as exc:
+                raise Conflict(str(exc)) from exc
 
     def catalog_scenes(self, body: dict[str, Any]) -> dict[str, Any]:
         """The scenes of one candidate film that improve a colour range most, as pictures.
@@ -1306,6 +1421,15 @@ class Session:
 
     def _after_step(self, step: str, ok: bool) -> None:
         """Keep the session in step with what a finished step did to the files."""
+        # Films added from the catalog are in config.yaml, which ``self.cfg`` does not
+        # hold yet: an index that took them always reloads.
+        added = step == "index" and ok and self._adding is not None
+        if step in ("extract-films", "prepare-films") and not ok:
+            self._take_back()  # cancelled or failed: the films do not join the library
+        elif step == "index" and self._adding is not None:
+            if not ok:
+                self._take_back()
+            self._adding = None
         if step in ("prepare", "prepare-photos"):
             # Either way the tiles on disk no longer belong to the loaded index.
             self.broken = (
@@ -1317,7 +1441,10 @@ class Session:
             # Switching the photo folder on or off changes the sources, not an index file.
             sources = tuple(src.slug for src in self.cfg.sources())
             if ok and (
-                self.broken or self.index_stamp() != self._index_stamp or sources != self.sources
+                added
+                or self.broken
+                or self.index_stamp() != self._index_stamp
+                or sources != self.sources
             ):
                 self.reload()
             elif not ok and self.index_stamp() != self._index_stamp:
@@ -1417,6 +1544,8 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/match": s.match,
                 "/api/catalog/candidates": s.catalog_candidates,
                 "/api/catalog/scenes": s.catalog_scenes,
+                "/api/catalog/add": s.add_films,
+                "/api/catalog/update": s.update_catalog,
                 "/api/filters": s.filters,
                 "/api/save": s.save,
                 "/api/apply": s.apply,
@@ -1461,6 +1590,20 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(self.session.upload_target(self.rfile.read(length), ctype, filename))
         except ValueError as exc:
             return self._error(HTTPStatus.BAD_REQUEST, str(exc))
+
+
+def _source_name(value: Any) -> str:
+    """A film's name for ``sources``: what it is called on the page and in films_off."""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("every film needs a name")
+    name = " ".join(value.split())
+    if len(name) > 120:
+        raise ValueError(f"the name {name[:40]!r}… is too long")
+    if not name.isprintable():
+        raise ValueError(f"the name {name!r} holds control characters")
+    if not any(c.isalnum() for c in name):
+        raise ValueError(f"the name {name!r} needs a letter or a digit")
+    return name
 
 
 def colour_ranges(target: Target, a: Assignment, uses: np.ndarray) -> list[dict[str, Any]]:

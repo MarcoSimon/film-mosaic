@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import pytest
+import yaml
 
 from mosaic.config import (
     Config,
@@ -310,3 +311,29 @@ def test_a_source_without_a_path_is_refused(tmp_path, entry):
     path.write_text(f"sources:\n  {entry}\n", encoding="utf-8")
     with pytest.raises(SystemExit, match="source 1 in sources needs a path"):
         Config.load(path).sources()
+
+
+def test_sources_and_films_off_are_edited_keeping_comments(tmp_path):
+    from mosaic.config import add_sources, edit_films_off, remove_sources
+
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(
+        "project: default\nsources:\n  - name: Old   # the first film\n    path: old.mp4\n",
+        encoding="utf-8",
+    )
+    long = "/Volumes/Elements 2/Movies/" + "Der magische Kompass - Auf der Jagd nach dem Gold.mp4"
+    add_sources(cfg, [("Die Spur (2017)", Path(long))])
+    text = cfg.read_text(encoding="utf-8")
+    assert "# the first film" in text
+    assert f"path: {long}\n" in text  # one line, however long
+    remove_sources(cfg, ["Die Spur (2017)"])
+    assert "Die Spur" not in cfg.read_text(encoding="utf-8")
+    assert "# the first film" in cfg.read_text(encoding="utf-8")
+
+    project = tmp_path / "p.yaml"
+    project.write_text("films_off: [Old]   # kept out\nrender: {seed: 1}\n", encoding="utf-8")
+    assert edit_films_off(project, add=["Old", "New"]) == ["New"]  # Old was listed already
+    assert yaml.safe_load(project.read_text(encoding="utf-8"))["films_off"] == ["Old", "New"]
+    assert edit_films_off(project, remove=["New"]) == []
+    assert edit_films_off(project, remove=["Old"]) == []
+    assert "films_off" not in yaml.safe_load(project.read_text(encoding="utf-8"))

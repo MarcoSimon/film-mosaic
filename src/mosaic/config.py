@@ -602,6 +602,7 @@ def _yaml_rt():
     yaml_rt = YAML()
     yaml_rt.preserve_quotes = True
     yaml_rt.indent(mapping=2, sequence=4, offset=2)  # the style of config.example.yaml
+    yaml_rt.width = 4096  # a long path stays on one line instead of folding onto the next
     # Round-trip mode writes None as an empty value; "null" says "unlimited" plainly.
     yaml_rt.representer.add_representer(
         type(None), lambda r, _: r.represent_scalar("tag:yaml.org,2002:null", "null")
@@ -763,6 +764,67 @@ def save_films_off(path: str | Path, films: list[Source], on: set[str]) -> list[
         doc.pop("films_off", None)
     _dump(yaml_rt, doc, path)
     return changed
+
+
+def add_sources(path: str | Path, films: list[tuple[str, Path]]) -> None:
+    """Append films to ``sources`` of config.yaml as ``name``/``path``, keeping its comments."""
+    from ruamel.yaml.comments import CommentedMap, CommentedSeq
+
+    yaml_rt = _yaml_rt()
+    path = Path(path)
+    with path.open(encoding="utf-8") as fh:
+        doc = yaml_rt.load(fh)
+    if doc is None:
+        doc = CommentedMap()
+    if not isinstance(doc.get("sources"), list):
+        doc["sources"] = CommentedSeq()
+    for name, film in films:
+        doc["sources"].append(CommentedMap([("name", name), ("path", film.as_posix())]))
+    _dump(yaml_rt, doc, path)
+
+
+def remove_sources(path: str | Path, names: list[str]) -> None:
+    """Take the sources of these names out of config.yaml again, keeping its comments."""
+    yaml_rt = _yaml_rt()
+    path = Path(path)
+    with path.open(encoding="utf-8") as fh:
+        doc = yaml_rt.load(fh)
+    sources = doc.get("sources") if doc else None
+    if not isinstance(sources, list):
+        return
+    keep = [e for e in sources if not (isinstance(e, dict) and e.get("name") in names)]
+    if len(keep) != len(sources):
+        sources[:] = keep
+        _dump(yaml_rt, doc, path)
+
+
+def edit_films_off(
+    path: str | Path, add: list[str] | None = None, remove: list[str] | None = None
+) -> list[str]:
+    """Add names to a project's ``films_off`` and take others off it, keeping comments.
+
+    Returns the names it added: the ones not listed already, for undoing exactly
+    those. The list is dropped when it ends up empty.
+    """
+    from ruamel.yaml.comments import CommentedMap, CommentedSeq
+
+    yaml_rt = _yaml_rt()
+    path = Path(path)
+    with path.open(encoding="utf-8") as fh:
+        doc = yaml_rt.load(fh)
+    if doc is None:
+        doc = CommentedMap()
+    old = [str(v) for v in (doc.get("films_off") or [])]
+    added = [n for n in add or [] if n not in old]
+    names = [n for n in old if n not in (remove or [])] + added
+    if names == old:
+        return []
+    if names:
+        doc["films_off"] = CommentedSeq(names)
+    else:
+        doc.pop("films_off", None)
+    _dump(yaml_rt, doc, path)
+    return added
 
 
 def save_target_crops(path: str | Path, crops: dict[str, TargetCrop | None]) -> list[str]:
