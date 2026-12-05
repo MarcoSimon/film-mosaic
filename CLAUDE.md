@@ -197,6 +197,15 @@ specific to this project and wins wherever the two differ.
   included, as the UI does), candidates from `scout.sample_film` and the same
   `index.mean_lab`; the names are `coverage.colour_name`. A change to how a
   tile's mean colour is measured goes into `index.mean_lab` and reaches both.
+- **`catalog` stores what `scout` samples, it does not sample its own way.**
+  Every film of `paths.catalog_dirs` (a library key) goes through
+  `scout.sample_film` once; its usable samples' features and `index.mean_lab`
+  are kept per film in `work/catalog/<folder>/`, written to `*.part.npz` and
+  renamed through `fileops.replace`. An entry is used again while the file's
+  size and mtime, the sample count and `catalog.settings` match, so a new
+  setting that changes the samples belongs in `settings`. The lists are
+  `profile.report` and, with `--match`, `scout.compare` and `scout.report` on
+  the stored samples (`Sample.tile` is `None` there).
 - **Heatmap labels say `dE`, not `ΔE`:** Pillow's built-in font has no Δ or ≥
   glyph. Terminal output keeps `ΔE`.
 

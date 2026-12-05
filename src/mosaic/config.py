@@ -33,6 +33,7 @@ DEFAULTS: dict[str, Any] = {
         "output_dir": "output",
         "photos_dir": "photos",
         "target_dir": "targets",
+        "catalog_dirs": [],
     },
     "wallpaper": {"width_mm": 4000, "height_mm": 2500, "dpi": 150},
     "tile": {"width_mm": 60, "aspect": "16:9", "fit": "exact"},
@@ -462,6 +463,19 @@ class Config:
     def photos_dir(self) -> Path:
         """The one folder photos are read from: fixed in the config, never from the page."""
         return self.resolve(self.data["paths"]["photos_dir"])
+
+    @property
+    def catalog_dirs(self) -> list[Path]:
+        """``paths.catalog_dirs``: folders of candidate films for ``mosaic catalog``.
+
+        One folder may be given as a plain string; an empty entry is refused.
+        """
+        value = self.data["paths"].get("catalog_dirs") or []
+        if isinstance(value, str):
+            value = [value]
+        if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
+            raise SystemExit("paths.catalog_dirs must be a folder or a list of folders")
+        return [self.resolve(v) for v in value]
 
     @property
     def photos_enabled(self) -> bool:

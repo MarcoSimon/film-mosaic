@@ -7,10 +7,17 @@ import re
 import sys
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from . import version
 from .config import Config, describe_layout, list_projects
 from .jobs import catch_break
+
+if TYPE_CHECKING:
+    import numpy as np
+
+    from .config import Layout
+    from .matching import Target
 
 
 def _grid(text: str) -> tuple[int, int]:
@@ -114,17 +121,19 @@ def cmd_render(cfg: Config, args: argparse.Namespace) -> None:
         analyse(target, layout, a, cfg["coverage"], out)
 
 
-def cmd_scout(cfg: Config, args: argparse.Namespace) -> None:
+def _scout_target(
+    cfg: Config, override: str | None, grid_size: tuple[int, int] | None
+) -> tuple[Layout, Target, np.ndarray]:
+    """The target and the library's best ΔE per cell, as ``scout`` compares with."""
     import numpy as np
 
     from .index import index_path, load_index
     from .matching import best_delta, load_target
-    from .scout import NO_LIBRARY_DELTA_E, contact_sheet, report, scout_film
+    from .scout import NO_LIBRARY_DELTA_E
 
-    layout = cfg.layout(args.grid)
-    grid = int(cfg["index"]["grid"])
-    path = _target(cfg, args.target)
-    target = load_target(path, layout, grid, cfg.target_crop(path))
+    layout = cfg.layout(grid_size)
+    path = _target(cfg, override)
+    target = load_target(path, layout, int(cfg["index"]["grid"]), cfg.target_crop(path))
     flat = target.features.reshape(-1, target.features.shape[-1])
     if any(index_path(cfg, s.slug).exists() for s in cfg.mosaic_sources()):
         index = load_index(cfg)
@@ -133,6 +142,13 @@ def cmd_scout(cfg: Config, args: argparse.Namespace) -> None:
     else:  # the first film: compared with nothing
         library_best = np.full(len(flat), NO_LIBRARY_DELTA_E)
         print(f"library        empty; target {path.name}")
+    return layout, target, library_best
+
+
+def cmd_scout(cfg: Config, args: argparse.Namespace) -> None:
+    from .scout import contact_sheet, report, scout_film
+
+    layout, target, library_best = _scout_target(cfg, args.target, args.grid)
     results = []
     for video in args.videos:
         video = Path(video).expanduser()
@@ -222,6 +238,53 @@ def cmd_profile(cfg: Config, args: argparse.Namespace) -> None:
         out = (cfg.resolve(args.out) if args.out else cfg.output_dir) / "profile"
         for path in save_bars(profiles, out, slugs):
             print(f"bars           {path}")
+
+
+def cmd_catalog(cfg: Config, args: argparse.Namespace) -> None:
+    from . import profile as prof
+    from . import scout
+    from .catalog import scan, to_profile, to_scouting
+
+    if not cfg.catalog_dirs:
+        raise SystemExit("no catalog folders: set paths.catalog_dirs in config.yaml")
+    if args.samples < 1:
+        raise SystemExit("--samples must be at least 1")
+    result = scan(cfg, args.samples, update=not args.no_scan)
+    for folder in result.unreachable:
+        print(f"{folder}: not reachable, listed from the catalog")
+    films = len(result.entries) + result.missing
+    print(
+        f"catalog        {films} film(s) in {len(cfg.catalog_dirs)} folder(s), "
+        f"{result.sampled} sampled now"
+        + (f", {result.missing} not sampled yet (--no-scan)" if result.missing else "")
+    )
+    limit = args.limit or None
+    if args.match:
+        _, target, library_best = _scout_target(cfg, args.target, None)
+        bad = float(cfg["coverage"]["bad_delta_e"])
+        runs = [to_scouting(e) for e in result.entries]
+        for r in runs:
+            if r.error is None:
+                scout.compare(r, target, library_best, bad, args.range)
+        runs.sort(key=lambda r: (r.error is not None, -r.gain))
+        print()
+        print(scout.report(runs[:limit], args.samples, args.range, args.top))
+        print(
+            "\nAn estimate like 'scout': even time steps, no sharpness filter or dedupe, the"
+            "\nbest possible match before the repetition rules. Ranked by the ΔE gained over"
+            "\nthe poorly covered cells (coverage.bad_delta_e)."
+        )
+        return
+    profiles = [to_profile(e) for e in result.entries]
+    if args.range:
+        profiles.sort(key=lambda p: (p.error is not None, -p.share(args.range)))
+    print()
+    print(prof.report(profiles[:limit], args.range, args.top))
+    print(
+        "\nEstimated from samples taken like 'scout' does. Shares count samples by their mean"
+        "\ncolour: a film that has a colour range need not match every cell of a target;"
+        "\n--match ranks the films for the project's target."
+    )
 
 
 def cmd_projects(cfg: Config, args: argparse.Namespace) -> None:
@@ -368,6 +431,33 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--image", action="store_true", help="save a bar per film to <out>/profile/")
     sp.add_argument("--out", help="output directory (default: <paths.output_dir>/<project>)")
     sp.set_defaults(func=cmd_profile)
+
+    sp = sub.add_parser(
+        "catalog", help="colours of every film in paths.catalog_dirs, sampled once and kept"
+    )
+    sp.add_argument(
+        "--samples",
+        type=int,
+        default=60,
+        help="frames sampled per film; films with fewer are sampled again (default: %(default)s)",
+    )
+    sp.add_argument(
+        "--range",
+        action="append",
+        help="rank by colour ranges containing this word, e.g. blue; repeatable",
+    )
+    sp.add_argument(
+        "--match",
+        action="store_true",
+        help="rank by what each film would add to the project's target, like scout",
+    )
+    sp.add_argument("--target", help="target image for --match (overrides render.target)")
+    sp.add_argument("--top", type=int, default=6, help="colour ranges shown per film")
+    sp.add_argument("--limit", type=int, default=0, help="films shown (default: all)")
+    sp.add_argument(
+        "--no-scan", action="store_true", help="sample nothing, list what the catalog holds"
+    )
+    sp.set_defaults(func=cmd_catalog)
 
     sp = sub.add_parser("projects", help="list the projects, the active one marked")
     sp.set_defaults(func=cmd_projects)

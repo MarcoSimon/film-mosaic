@@ -54,7 +54,7 @@ NO_LIBRARY_DELTA_E = 100.0
 @dataclass
 class Sample:
     time: float
-    tile: Image.Image
+    tile: Image.Image | None  # None in a sample read back from ``mosaic catalog``
     reason: str = ""
     features: np.ndarray | None = None
 
@@ -80,6 +80,8 @@ class Scouting:
     gain: float = 0.0
     helpful: list[tuple[Sample, float]] = field(default_factory=list)
     error: str | None = None
+    # Samples asked for, when not the run's own count: a catalog entry keeps its own.
+    taken: int | None = None
 
     @property
     def usable(self) -> list[Sample]:
@@ -317,7 +319,7 @@ def report(results: list[Scouting], n: int, ranges: list[str] | None, top: int) 
             lines.append(f"{name}   skipped: {r.error}")
             continue
         lines.append(
-            f"{name}   {len(r.usable)} of {n} samples usable · {_hours(r.duration)} · "
+            f"{name}   {len(r.usable)} of {r.taken or n} samples usable · {_hours(r.duration)} · "
             f"{r.seconds:.0f} s · gain {r.gain:,.0f}"
         )
         shown = [g for g in r.ranges if g.improved][:top]
@@ -340,7 +342,7 @@ def _hours(seconds: float) -> str:
 
 def contact_sheet(r: Scouting, count: int = SHEET_SAMPLES) -> Image.Image | None:
     """The samples that help the most, with their time codes: what in the film it is."""
-    best = r.helpful[:count]
+    best = [(s, g) for s, g in r.helpful if s.tile is not None][:count]
     if not best:
         return None
     tw, th = best[0][0].tile.size
