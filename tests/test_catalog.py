@@ -5,6 +5,7 @@ import re
 import shutil
 from pathlib import Path
 
+import numpy as np
 import pytest
 from PIL import Image
 from test_scout import video
@@ -12,6 +13,8 @@ from test_scout import video
 import mosaic.catalog as catalog
 from mosaic.cli import main
 from mosaic.config import Config
+from mosaic.coverage import cell_colours
+from mosaic.matching import load_target
 
 pytestmark = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not installed")
 
@@ -55,6 +58,11 @@ def counted(monkeypatch):
 
 def _cfg(films):
     return Config.load(films / "config.yaml")
+
+
+def _target(films):
+    cfg = _cfg(films)
+    return load_target(films / "targets" / "target.png", cfg.layout(), 3)
 
 
 def _config(folder, text):
@@ -160,8 +168,10 @@ def test_the_command_lists_colours_and_ranks_for_the_target(films, capsys):
 
     main([*cfg, "--match", "--range", "green"])
     out = capsys.readouterr().out
-    assert "green.mp4   6 of 6 samples usable" in out  # it fills the green half
-    assert "1 of 2 film(s) improve poorly covered cells of these ranges" in out
+    assert "library        empty" in out  # every cell counts as missing
+    assert "1 of 2 film(s) would improve cells of these ranges" in out
+    green_cells = sum("green" in n for n in cell_colours(_target(films))[1])
+    assert re.search(rf"green\.mp4 +{green_cells} cells better +ΔE 100 → +\d+ +6 of 6 samples", out)
     assert "red.mkv" not in out  # it adds nothing green: left out
 
 
@@ -169,11 +179,69 @@ def test_match_says_so_when_no_film_helps(films, capsys):
     (films / "films" / "green.mp4").unlink()
     main(["-c", str(films / "config.yaml"), "catalog", "--match", "--range", "green"])
     out = capsys.readouterr().out
-    assert "0 of 1 film(s) improve poorly covered cells of these ranges" in out
-    assert "None of them would help" in out and "red.mkv" not in out
+    assert "0 of 1 film(s) would improve cells of these ranges" in out
+    assert "None of them would make a cell better" in out and "red.mkv" not in out
 
 
 def test_the_command_needs_a_folder(tmp_path):
     (tmp_path / "config.yaml").write_text("tile: {width_mm: 50}\n", encoding="utf-8")
     with pytest.raises(SystemExit, match="catalog_dirs"):
         main(["-c", str(tmp_path / "config.yaml"), "catalog"])
+
+
+# ------------------------------------------------------------------ candidates
+
+
+def _entry(name, features, duration=3600.0):
+    features = np.asarray(features, dtype=np.float32)
+    return catalog.Entry(
+        Path(name), name, duration, len(features), np.arange(len(features), dtype=float),
+        features, features.reshape(-1, features.shape[1] // 3, 3).mean(axis=1), 1.0,
+    )  # fmt: skip
+
+
+def _lab_cells(*labs, grid=2):
+    """Cells of one flat colour each, as grid features."""
+    return np.array([np.tile(lab, grid * grid) for lab in labs], dtype=np.float32)
+
+
+GREENISH, REDDISH, BLUEISH = (60, -40, 30), (50, 60, 40), (70, 0, -40)
+
+
+def test_a_film_counts_the_cells_its_samples_beat_by_the_minimum_gain():
+    cells = _lab_cells(GREENISH, GREENISH, REDDISH, BLUEISH)
+    current = np.array([30.0, 4.0, 30.0, 30.0])  # the second cell is filled well already
+    fits = _entry("fits.mp4", _lab_cells(GREENISH, (52, 58, 41)))  # green, and near the red
+    off = _entry("off.mp4", _lab_cells((10, 0, 0)))  # dark grey: helps nothing
+    p = catalog.pool([fits, off], grid=2)
+    (c,) = catalog.candidates(p, cells, current, None, 1000)
+    assert c.entry is fits and sorted(c.cells.tolist()) == [0, 2]
+    assert c.value == 2 and c.samples == 2
+    assert c.before == 30 and c.after < 5
+
+
+def test_a_film_counts_no_more_cells_than_its_samples_fill_as_tiles():
+    cells = _lab_cells(*([GREENISH] * 50))
+    current = np.full(50, 30.0)
+    film = _entry("one.mp4", _lab_cells(GREENISH, *([(10, 0, 0)] * 9)))  # 1 of 10 samples fits
+    p = catalog.pool([film], grid=2)
+    # 1 sample of 10 stands for 20 of 200 tiles, each used at most twice: 40 cells.
+    (c,) = catalog.candidates(p, cells, current, 2, 200)
+    assert len(c.cells) == 50 and c.value == 40
+    (c,) = catalog.candidates(p, cells, current, None, 200)  # no limit: every cell
+    assert c.value == 50
+
+
+def test_the_pool_leaves_out_errors_and_entries_of_another_grid():
+    broken = _entry("broken.mp4", np.zeros((0, 12)))
+    broken.error = "ffprobe cannot read it as a video"
+    old = _entry("old.mp4", _lab_cells(GREENISH, grid=3))
+    good = _entry("good.mp4", _lab_cells(GREENISH))
+    p = catalog.pool([broken, old, good], grid=2)
+    assert [e.name for e in p.entries] == ["good.mp4"] and p.other_grid == 1
+    assert catalog.candidates(catalog.pool([], 2), _lab_cells(GREENISH), [30.0], 8, 1) == []
+
+
+def test_tiles_per_film_leaves_the_photos_out():
+    assert catalog.tiles_per_film(["a"] * 10 + ["b"] * 30 + ["photos"] * 500) == 20
+    assert catalog.tiles_per_film([]) == catalog.DEFAULT_TILES_PER_FILM

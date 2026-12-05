@@ -47,7 +47,7 @@ from PIL import Image
 from send2trash import send2trash
 from yaml import YAMLError
 
-from . import coverage, fileops, version
+from . import catalog, coverage, fileops, version
 from . import photos as photo_folder
 from .config import (
     DEFAULTS,
@@ -85,6 +85,7 @@ from .preview import Thumbnails, render_preview, thumb_size
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp"}
 SAMPLES_PER_REASON = 8
 MAX_BODY = 64 * 1024
+CANDIDATES_SHOWN = 15  # films listed for a colour range, best first
 MAX_UPLOAD = 200 * 1024 * 1024
 MAX_UPLOAD_PIXELS = 400_000_000  # Pillow's own bomb check is off (imaging.py)
 # Upload content types and the suffix a saved target gets; Pillow's format must match.
@@ -176,6 +177,9 @@ class Session:
         self.jobs = JobRunner(self.config_path, self._after_step)
         self.jobs.project = self.cfg.project
         self._apply_lock = threading.Lock()
+        # One catalog search at a time: a second is refused, never queued.
+        self._catalog_lock = threading.Lock()
+        self._catalog: tuple[tuple[Any, ...], catalog.Pool] | None = None
         self.broken: str | None = None
         self.generation = 0  # counts reloads, so the page knows to refresh
         # Counts loads of the project's values from outside the page (another
@@ -707,6 +711,7 @@ class Session:
                 "filters": _filter_values(DEFAULTS["prepare"]),
             },
             "bad_delta_e": self.cfg["coverage"]["bad_delta_e"],
+            "catalog": self.catalog_info(),
             **self.job_status(),
         }
 
@@ -827,35 +832,44 @@ class Session:
         """The crop of the target a match request shows; centred at full size by default."""
         return TargetCrop() if body is None else TargetCrop.parse(body, "the target")
 
-    def match(self, body: dict[str, Any]) -> dict[str, Any]:
+    def _assignment(self, body: dict[str, Any]) -> tuple[Any, ...]:
+        """The mosaic a request asks for: the last one again if nothing changed.
+
+        Called with ``self.lock`` held. Returns the render values, layout, target,
+        the tiles it used, the assignment, and the films and photo switch.
+        """
         s = self.parse_render(body)
         layout = self.layout_for(self.parse_wallpaper(body.get("wallpaper")))
         films = self.parse_films(body.get("films"))
         photos = self.parse_photos(body.get("photos"), check=False)
         crop = self.parse_crop(body.get("crop"))
+        target = self.target(s["target"], layout, crop)
+        library, ids = self.mosaic(films, photos)
+        key = (self._target_key(s["target"]), layout, target.crop, films,
+               photos and self.photos_loaded, s["max_uses_per_tile"],
+               s["min_distance_cells"], s["same_shot_s"], s["candidates"],
+               s["seed"])  # fmt: skip
+        if self._last and self._last[0] == key:
+            a = self._last[1]
+        else:
+            a = assign(
+                target,
+                library,
+                s["max_uses_per_tile"],
+                s["min_distance_cells"],
+                s["candidates"],
+                s["seed"],
+                s["same_shot_s"],
+            )
+            # Back to positions in the full index, which the thumbnails use.
+            a = replace(a, tiles=ids[a.tiles])
+            self._last = (key, a)
+        return s, layout, target, library, a, films, photos
+
+    def match(self, body: dict[str, Any]) -> dict[str, Any]:
         with self.lock:
-            target = self.target(s["target"], layout, crop)
-            library, ids = self.mosaic(films, photos)
             t0 = time.monotonic()
-            key = (self._target_key(s["target"]), layout, target.crop, films,
-                   photos and self.photos_loaded, s["max_uses_per_tile"],
-                   s["min_distance_cells"], s["same_shot_s"], s["candidates"],
-                   s["seed"])  # fmt: skip
-            if self._last and self._last[0] == key:
-                a = self._last[1]
-            else:
-                a = assign(
-                    target,
-                    library,
-                    s["max_uses_per_tile"],
-                    s["min_distance_cells"],
-                    s["candidates"],
-                    s["seed"],
-                    s["same_shot_s"],
-                )
-                # Back to positions in the full index, which the thumbnails use.
-                a = replace(a, tiles=ids[a.tiles])
-                self._last = (key, a)
+            s, layout, target, library, a, films, photos = self._assignment(body)
             t1 = time.monotonic()
             preview = render_preview(layout, target, a, self.thumbs(layout), s["tint"])
             t2 = time.monotonic()
@@ -915,7 +929,102 @@ class Session:
                     }  # fmt: skip
                     for n, c, m, lab in groups
                 ],
+                # Every colour range of the target, for the films a click asks for.
+                "ranges": colour_ranges(target, a, uses),
             }
+
+    # ------------------------------------------------------------------ catalog
+
+    def _catalog_cfg(self) -> Config:
+        """The config as on disk now: catalog folders added while the page runs count."""
+        try:
+            return Config.load(self.config_path)
+        except (OSError, YAMLError, SystemExit):
+            return self.cfg
+
+    def _catalog_stamp(self, cfg: Config) -> tuple[Any, ...]:
+        """Changes when ``mosaic catalog`` adds, replaces or deletes an entry."""
+        out = []
+        for folder in cfg.catalog_dirs:
+            store = catalog.store_dir(cfg, folder)
+            out.append((str(store), store.stat().st_mtime_ns if store.is_dir() else None))
+        return tuple(out)
+
+    def catalog_info(self) -> dict[str, Any]:
+        """The catalog folders and how many films the catalog holds for them."""
+        cfg = self._catalog_cfg()
+        try:
+            folders = cfg.catalog_dirs
+        except SystemExit:  # a broken entry: the page says how to search, as without one
+            folders = []
+        films = 0
+        for folder in folders:
+            store = catalog.store_dir(cfg, folder)
+            if store.is_dir():
+                films += sum(not f.name.endswith(".part.npz") for f in store.glob("*.npz"))
+        return {"folders": [str(f) for f in folders], "films": films}
+
+    def catalog_pool(self) -> catalog.Pool:
+        """Every catalog sample in one pool, read again when the catalog changed."""
+        cfg = self._catalog_cfg()
+        grid = int(self.cfg["index"]["grid"])  # the grid of the loaded library
+        stamp = (self._catalog_stamp(cfg), grid, self.sources)
+        if self._catalog is None or self._catalog[0] != stamp:
+            pool = catalog.pool(catalog.load(cfg), grid)
+            self._catalog = (stamp, pool)
+        return self._catalog[1]
+
+    def catalog_candidates(self, body: dict[str, Any]) -> dict[str, Any]:
+        """The catalog films that would make the cells of one colour range better.
+
+        It works on the mosaic the page shows (the same request as ``match``), so
+        the films it uses add nothing and are left out; a switched-off film of the
+        library is a candidate. One search at a time: a second one is refused.
+        """
+        name = body.get("range")
+        if not isinstance(name, str) or not name:
+            raise ValueError("range: a colour range name is needed")
+        if not self._catalog_lock.acquire(blocking=False):
+            raise Conflict("a catalog search is running already")
+        try:
+            with self.lock:
+                _, _, target, _, a, films, _ = self._assignment(body)
+                pool = self.catalog_pool()
+                features = target.features.reshape(-1, target.features.shape[-1])
+                _, names = coverage.cell_colours(target)
+                idx = np.array([i for i, n in enumerate(names) if n == name], dtype=np.int64)
+                if not len(idx):
+                    raise ValueError(f"the target has no cells of {name}")
+                current = a.delta.reshape(-1)[idx]
+                found = catalog.candidates(
+                    pool, features[idx], current, a.max_uses,
+                    catalog.tiles_per_film(self.index.slugs),
+                )  # fmt: skip
+                # The films of this mosaic add nothing that is not in it already.
+                found = [c for c in found if c.entry.library_slug not in films]
+                return {
+                    "range": name,
+                    "cells": int(len(idx)),
+                    "mean": float(current.mean()),
+                    "searched": len(pool.entries),
+                    "other_grid": pool.other_grid,
+                    "helping": len(found),
+                    "films": [
+                        {
+                            "name": c.entry.name,
+                            "value": c.value,
+                            "before": c.before,
+                            "after": c.after,
+                            "samples": c.samples,
+                            "usable": len(c.entry.features),
+                            "duration": c.entry.duration,
+                            "library": c.entry.library_slug,
+                        }
+                        for c in found[:CANDIDATES_SHOWN]
+                    ],
+                }
+        finally:
+            self._catalog_lock.release()
 
     @staticmethod
     def target_frame(name: str, target: Target) -> dict[str, Any]:
@@ -1254,6 +1363,7 @@ class Handler(BaseHTTPRequestHandler):
             s = self.session
             routes = {
                 "/api/match": s.match,
+                "/api/catalog/candidates": s.catalog_candidates,
                 "/api/filters": s.filters,
                 "/api/save": s.save,
                 "/api/apply": s.apply,
@@ -1269,7 +1379,8 @@ class Handler(BaseHTTPRequestHandler):
             if route is None:
                 return self._error(HTTPStatus.NOT_FOUND, "not found")
             # Matching and the filter samples read tiles, which prepare replaces.
-            if path in ("/api/match", "/api/filters") and (busy := s.library_busy()):
+            busy_paths = ("/api/match", "/api/filters", "/api/catalog/candidates")
+            if path in busy_paths and (busy := s.library_busy()):
                 raise Conflict(busy)
             return self._json(route(body))
         except Conflict as exc:
@@ -1295,6 +1406,36 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(self.session.upload_target(self.rfile.read(length), ctype, filename))
         except ValueError as exc:
             return self._error(HTTPStatus.BAD_REQUEST, str(exc))
+
+
+def colour_ranges(target: Target, a: Assignment, uses: np.ndarray) -> list[dict[str, Any]]:
+    """Every colour range of the target: its cells, the ΔE there, how often its tiles repeat.
+
+    Largest first. ``repeat`` is the mean use count of the tiles placed in the
+    range: high where few tiles fill many cells, which more films would vary.
+    """
+    lab, names = coverage.cell_colours(target)
+    delta, best = a.delta.reshape(-1), a.best_delta.reshape(-1)
+    placed = uses[a.tiles.reshape(-1)]
+    groups: dict[str, list[int]] = {}
+    for i, n in enumerate(names):
+        groups.setdefault(n, []).append(i)
+    out = []
+    for n, ids in groups.items():
+        idx = np.array(ids)
+        out.append(
+            {
+                "name": n,
+                "cells": len(ids),
+                "share": len(ids) / len(names),
+                "mean": float(delta[idx].mean()),
+                "best": float(best[idx].mean()),
+                "repeat": float(placed[idx].mean()),
+                "colour": _hex(lab_to_rgb(lab[idx].mean(axis=0))),
+            }
+        )
+    out.sort(key=lambda r: -r["cells"])
+    return out
 
 
 def _slider_values(r: dict[str, Any]) -> dict[str, Any]:

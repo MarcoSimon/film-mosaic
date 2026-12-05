@@ -203,9 +203,20 @@ specific to this project and wins wherever the two differ.
   are kept per film in `work/catalog/<folder>/`, written to `*.part.npz` and
   renamed through `fileops.replace`. An entry is used again while the file's
   size and mtime, the sample count and `catalog.settings` match, so a new
-  setting that changes the samples belongs in `settings`. The lists are
-  `profile.report` and, with `--match`, `scout.compare` and `scout.report` on
-  the stored samples (`Sample.tile` is `None` there).
+  setting that changes the samples belongs in `settings`. The list is
+  `profile.report`; `--match` and the settings page rank with
+  `catalog.candidates`, against the ΔE the mosaic places now (`Assignment.delta`,
+  after the repetition rules), not `scout`'s best-possible gain. It prefilters
+  with a KD tree over each sample's raster mean, which is exact because ΔE is a
+  mean of distances and never below the distance of the means; keep that if
+  `matching.delta_e` changes. The page reads `paths.catalog_dirs` from disk per
+  request and keeps one `catalog.Pool`, rebuilt when a store folder's mtime
+  changes.
+- **A page action that takes a moment locks the page and is refused twice.**
+  `lockPage`/`unlockPage` in `ui.html` put an overlay over everything and make
+  `.app` inert; the server takes a non-blocking lock and answers 409 to a second
+  request (`Session._catalog_lock`). A new on-demand action that can take time
+  gets both, not a spinner alone.
 - **Heatmap labels say `dE`, not `ΔE`:** Pillow's built-in font has no Δ or ≥
   glyph. Terminal output keeps `ΔE`.
 

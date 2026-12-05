@@ -115,6 +115,24 @@
   .gaps { display: grid; gap: 6px; }
   .gap { display: flex; align-items: center; gap: 10px; background: var(--panel);
          border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; }
+  .gap.pick { cursor: pointer; }
+  .gap.pick:hover, .gap.pick:focus-visible { border-color: var(--accent); }
+  .gap.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+  #moreranges { margin-top: 8px; }
+  #moreranges summary { cursor: pointer; font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+  .cands { margin-top: 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+           padding: 8px 12px; }
+  .cands .lib { color: var(--warn); font-size: 12px; }
+  /* A search that takes a moment locks the page, so clicks cannot pile up requests. */
+  .lock { position: fixed; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center;
+          background: color-mix(in srgb, var(--bg) 60%, transparent); cursor: wait; }
+  .lock[hidden] { display: none; }
+  .lockbox { display: flex; align-items: center; gap: 12px; padding: 14px 20px; background: var(--panel);
+             border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 6px 24px rgba(0, 0, 0, .15); }
+  .spinner { width: 22px; height: 22px; border-radius: 50%; border: 3px solid var(--line);
+             border-top-color: var(--accent); animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.4s; } }
   .swatch { width: 44px; height: 24px; border-radius: 4px; flex: none; border: 1px solid var(--line); }
   .samples { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
   .samples figure { margin: 0; font-size: 11px; color: var(--muted); }
@@ -229,6 +247,8 @@
   <div class="stage" id="zoomstage"><img id="zoomimg" alt=""></div>
 </dialog>
 <div class="overlay">Drop the image to use it as a target</div>
+<div class="lock" id="lock" hidden role="alert" aria-busy="true">
+  <div class="lockbox"><div class="spinner"></div><div id="locktext"></div></div></div>
 <div class="app">
 <aside>
   <h1>Mosaic settings</h1>
@@ -407,7 +427,11 @@
   <div class="small muted" id="imghint" style="margin-top:6px"></div>
 
   <h3>Missing colour ranges <span class="small muted">(library, worst first: footage to look for)</span></h3>
+  <div class="small muted" id="cathint" style="margin-bottom:6px"></div>
   <div class="gaps" id="gaps"></div>
+  <details id="moreranges"><summary>Other colour ranges of the target <span id="morecount"></span></summary>
+    <div class="gaps" id="ranges"></div></details>
+  <section class="cands" id="cands" hidden></section>
 
   <h3>Prepare filters <span class="small muted">(what the values on the left would keep)</span></h3>
   <div id="filternote" class="small"></div>
@@ -488,12 +512,17 @@ function filterValues() {
   return v;
 }
 
+// What the preview shows: the catalog search asks for the films of the same mosaic.
+function matchBody() {
+  return {...renderValues(), wallpaper: wallpaperValues(), films: filmsValues(),
+          photos: photosValues(), crop: target ? crops[target] ?? null : null};
+}
+
 const updateMatch = runner(async () => {
   if (busy) return;  // prepare/index are replacing the tiles; refreshed afterwards
   $("busy").classList.add("on");
   try {
-    result = await api("/api/match", {...renderValues(), wallpaper: wallpaperValues(), films: filmsValues(),
-                                      photos: photosValues(), crop: target ? crops[target] ?? null : null});
+    result = await api("/api/match", matchBody());
     targetInfo[result.target.name] = result.target;
     showLayout(result.layout); showMatch(); refreshFilmPanel(); drawFrame(); showFit();
   }
@@ -523,10 +552,89 @@ function showMatch() {
   $("imghint").textContent = `matching ${s.seconds_match} s, preview ${s.seconds_preview} s · ` +
     "click the image to enlarge it";
   showImage();
-  $("gaps").innerHTML = result.gaps.length ? result.gaps.map((g) =>
-    `<div class="gap"><span class="swatch" style="background:${g.colour}"></span>
-     <span><b>${esc(g.name)}</b> — ${g.cells} cells (${fmt(100 * g.share)} %), mean ΔE ${fmt(g.mean, 0)}</span></div>`
+  $("gaps").innerHTML = result.gaps.length ? result.gaps.map((g) => rangeRow(g.name, g.colour,
+    `<b>${esc(g.name)}</b> — ${g.cells} cells (${fmt(100 * g.share)} %), mean ΔE ${fmt(g.mean, 0)}`)
   ).join("") : '<div class="muted">No poorly covered cells.</div>';
+  const gapNames = new Set(result.gaps.map((g) => g.name));
+  const others = result.ranges.filter((r) => !gapNames.has(r.name));
+  $("morecount").textContent = `(${others.length})`;
+  $("ranges").innerHTML = others.map((r) => rangeRow(r.name, r.colour,
+    `<b>${esc(r.name)}</b> — ${r.cells} cells (${fmt(100 * r.share)} %), mean ΔE ${fmt(r.mean, 0)}
+     in the mosaic (best ${fmt(r.best, 0)}), each tile used ${fmt(r.repeat)}× on average`)).join("");
+  showCatalogHint();
+  // Films found for another mosaic (settings or library changed) no longer fit it.
+  if (picked && pickedFor !== mosaicKey()) { picked = null; $("cands").hidden = true; }
+}
+
+// ------------------------------------------------------------ catalog search
+
+let picked = null, pickedFor = null;  // the colour range whose films are shown, for which mosaic
+function mosaicKey() { return `${generation} ${JSON.stringify(matchBody())}`; }
+function catalogFilms() { return state && state.catalog ? state.catalog.films : 0; }
+function rangeRow(name, colour, text) {
+  const pick = catalogFilms() > 0;
+  const attrs = pick ? ` role="button" tabindex="0" data-range="${esc(name)}"` : "";
+  return `<div class="gap${pick ? " pick" : ""}${name === picked ? " on" : ""}"${attrs}>
+    <span class="swatch" style="background:${colour}"></span><span>${text}</span></div>`;
+}
+function showCatalogHint() {
+  const c = state && state.catalog;
+  $("cathint").innerHTML = !c || !c.folders.length
+    ? "To find films for a colour range: set <code>paths.catalog_dirs</code> in config.yaml and run <code>mosaic catalog</code>."
+    : !c.films ? "The catalog is empty: run <code>mosaic catalog</code> to sample the films of its folders."
+    : `Click a colour range: films of the catalog (${c.films}) that would make it better.`;
+}
+
+// Lock the page while a request runs that takes a moment: no click can start another.
+function lockPage(text) {
+  $("locktext").textContent = text;
+  $("lock").hidden = false;
+  document.querySelector(".app").inert = true;
+}
+function unlockPage() {
+  document.querySelector(".app").inert = false;
+  $("lock").hidden = true;
+}
+
+async function findFilms(name, row) {
+  if (busy || !$("lock").hidden || !result) return;
+  lockPage(`Searching the catalog for ${name} …`);
+  try {
+    const key = mosaicKey();
+    showCandidates(await api("/api/catalog/candidates", {...matchBody(), range: name}));
+    picked = name; pickedFor = key;
+  } catch (e) { $("err").textContent = e.message; }
+  finally { unlockPage(); }
+  for (const el of document.querySelectorAll("[data-range]")) el.classList.toggle("on", el.dataset.range === picked);
+  if (row && row.isConnected) row.focus();
+}
+
+function hours(s) { const m = Math.round(s / 60); return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")} h`; }
+
+function showCandidates(c) {
+  const head = `<div class="ghead"><h3>Films for ${esc(c.range)}</h3>
+    <span class="small muted">${c.cells} cells, mean ΔE ${fmt(c.mean, 0)} in the mosaic now ·
+    ${c.helping} of ${c.searched} films would improve them</span>
+    <button type="button" id="cclose">Close</button></div>`;
+  const rows = c.films.map((f) => `<tr><td>${esc(f.name)}${f.library
+      ? ' <span class="lib">in the library, switched off: switch it on under Films</span>' : ""}</td>
+    <td>${f.value}</td><td>${fmt(f.before, 0)} → ${fmt(f.after, 0)}</td>
+    <td>${f.samples} of ${f.usable}</td><td>${hours(f.duration)}</td></tr>`).join("");
+  const table = c.films.length ? `<table><tr><th>Film</th><th>Cells better</th><th>ΔE now → with it</th>
+    <th>Matching samples</th><th>Length</th></tr>${rows}</table>`
+    : '<div class="muted">No film of the catalog would make these cells better by at least 5 ΔE.</div>';
+  const regrid = c.other_grid ? `<div class="note small">${c.other_grid} film(s) were sampled for
+    another index grid: run <code>mosaic catalog</code> to sample them again.</div>` : "";
+  $("cands").innerHTML = head + table + regrid + `<div class="small muted" style="margin-top:6px">
+    An estimate from the samples of <code>mosaic catalog</code>: a cell counts where a sample is at least
+    5 ΔE better than the tile the mosaic places there now, a film for no more cells than its matching
+    samples could fill as tiles. Add a film to <code>sources</code> and run extract, prepare and index
+    to use it.</div>`;
+  $("cands").hidden = false;
+  $("cclose").addEventListener("click", () => {
+    $("cands").hidden = true; picked = null;
+    for (const el of document.querySelectorAll("[data-range]")) el.classList.remove("on");
+  });
 }
 
 function selectTab(name) {
@@ -937,6 +1045,16 @@ async function init() {
   });
   $("gclose").addEventListener("click", closeGallery);
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeGallery(); closeFilms(); } });
+  for (const id of ["gaps", "ranges"]) {
+    $(id).addEventListener("click", (e) => {
+      const row = e.target.closest("[data-range]");
+      if (row) findFilms(row.dataset.range, row);
+    });
+    $(id).addEventListener("keydown", (e) => {
+      const row = e.target.closest("[data-range]");
+      if (row && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); findFilms(row.dataset.range, row); }
+    });
+  }
   $("filmsopen").addEventListener("click", openFilms);
   $("fclose").addEventListener("click", closeFilms);
   $("filmsearch").addEventListener("input", showFilmPanel);
