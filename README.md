@@ -412,7 +412,8 @@ finished.
 Without `--match` the list is `profile`'s, estimated from the samples and ranked
 with `--range`. `--match` ranks the films for the project's target like `scout`
 (`--target` for another image), by the ΔE they gain over its poorly covered
-cells, `--range` limiting those to some colour ranges. Films already in the
+cells, `--range` limiting those to some colour ranges; a film that improves none
+of them is left out, and if none does, it says so. Films already in the
 library are marked `(in the library)`. Add the films that help to `sources` and
 run `extract`, `prepare` and `index` as for any film.
 

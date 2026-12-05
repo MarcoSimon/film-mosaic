@@ -160,9 +160,17 @@ def test_the_command_lists_colours_and_ranks_for_the_target(films, capsys):
 
     main([*cfg, "--match", "--range", "green"])
     out = capsys.readouterr().out
-    first, second = out.index("green.mp4"), out.index("red.mkv")
-    assert first < second  # the green film fills the green half
-    assert "6 of 6 samples usable" in out and "gain 0" in out.split("red.mkv")[1].split("\n")[0]
+    assert "green.mp4   6 of 6 samples usable" in out  # it fills the green half
+    assert "1 of 2 film(s) improve poorly covered cells of these ranges" in out
+    assert "red.mkv" not in out  # it adds nothing green: left out
+
+
+def test_match_says_so_when_no_film_helps(films, capsys):
+    (films / "films" / "green.mp4").unlink()
+    main(["-c", str(films / "config.yaml"), "catalog", "--match", "--range", "green"])
+    out = capsys.readouterr().out
+    assert "0 of 1 film(s) improve poorly covered cells of these ranges" in out
+    assert "None of them would help" in out and "red.mkv" not in out
 
 
 def test_the_command_needs_a_folder(tmp_path):
