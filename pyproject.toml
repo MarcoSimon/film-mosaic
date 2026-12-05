@@ -1,6 +1,6 @@
 [project]
 name = "mosaic"
-version = "0.23.0"
+version = "0.23.1"
 description = "Photo-mosaic wallpaper built from film stills"
 readme = "README.md"
 license = "MIT"
