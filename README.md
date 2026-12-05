@@ -266,8 +266,10 @@ Once `mosaic catalog` has sampled a folder of films, a click on any range lists
 the catalog films that would make it better, best first: the same estimate as
 `mosaic catalog --match`, for the mosaic the page shows, its switched-off films
 included: *Switch on* puts one into the mosaic like its box under Films (unsaved
-until you Save) and searches the range again. The page stays locked while the search runs (usually well under a
-second), so clicks cannot pile up searches, and the server refuses a second one
+until you Save) and searches the range again. *Scenes* shows what in a film it
+is: the frames of its samples that improve the range most (up to 12), read from
+the film again, so its drive must be attached. The page stays locked while a search or the scenes run (usually under a
+second), so clicks cannot pile up requests, and the server refuses a second one
 meanwhile. Catalog folders added to `config.yaml` count without a restart.
 
 The filter controls recount from `tiles.csv` how many tiles each threshold keeps

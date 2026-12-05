@@ -23,11 +23,13 @@ import json
 import os
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+from PIL import Image
 from scipy.spatial import cKDTree
 from tqdm import tqdm
 
@@ -36,7 +38,7 @@ from .config import PHOTOS_SLUG, Config, Layout, slugify
 from .index import mean_lab
 from .matching import delta_e
 from .profile import Profile, profile
-from .scout import MIN_GAIN, TILE_WIDTH, sample_film
+from .scout import MIN_GAIN, TILE_WIDTH, grab_frame, sample_film
 
 CATALOG_SAMPLES = 60
 # Tiles a film yields, to scale its samples to tiles while the library has no film.
@@ -253,6 +255,7 @@ class Pool:
     entries: list[Entry]  # films with usable samples of the current grid
     features: np.ndarray  # (n, grid*grid*3)
     film: np.ndarray  # (n,) position in ``entries``
+    times: np.ndarray  # (n,) seconds into its film
     tree: cKDTree  # over each sample's mean colour, the raster's mean Lab
     other_grid: int = 0  # entries sampled for another index.grid: sample them again
 
@@ -267,8 +270,9 @@ def pool(entries: list[Entry], grid: int) -> Pool:
         else np.zeros((0, dim), np.float32)
     )
     film = np.repeat(np.arange(len(usable)), [len(e.features) for e in usable])
+    times = np.concatenate([e.times for e in usable]) if usable else np.zeros(0)
     tree = cKDTree(features.reshape(-1, grid * grid, 3).mean(axis=1))
-    return Pool(usable, features, film, tree, len(films) - len(usable))
+    return Pool(usable, features, film, times, tree, len(films) - len(usable))
 
 
 @dataclass
@@ -279,6 +283,8 @@ class Candidate:
     samples: int  # its samples that improve at least one cell
     before: float  # mean ΔE the mosaic places in ``cells`` now
     after: float  # mean ΔE of the film's best sample there
+    # (seconds into the film, cells it improves) of each such sample, most cells first
+    scenes: list[tuple[float, int]] = field(default_factory=list)
 
 
 def candidates(
@@ -308,6 +314,7 @@ def candidates(
         return []
     means = cells.reshape(m, -1, 3).mean(axis=1)
     keys, dists, hits = [], [], []
+    per_sample = np.zeros(len(p.film), dtype=np.int64)  # cells each sample improves
     for start in range(0, len(todo), chunk):
         idx = todo[start : start + chunk]
         near = p.tree.query_ball_point(means[idx], radius[idx])
@@ -322,6 +329,7 @@ def candidates(
         if not len(ci):
             continue
         hits.append(si)
+        per_sample += np.bincount(si, minlength=len(p.film))  # a cell is in one chunk only
         # The best sample of each film for each cell: one row per (film, cell).
         key = p.film[si].astype(np.int64) * m + ci
         order = np.lexsort((d, key))
@@ -345,6 +353,8 @@ def candidates(
         if max_uses is not None:
             tiles = samples[f] * tiles_per_film / len(e.features)
             value = min(value, max(1, round(max_uses * tiles)))
+        mine = np.nonzero((p.film == f) & (per_sample > 0))[0]
+        mine = mine[np.argsort(-per_sample[mine], kind="stable")]
         out.append(
             Candidate(
                 e,
@@ -353,10 +363,25 @@ def candidates(
                 int(samples[f]),
                 float(before[f] / improved[f]),
                 float(after[f] / improved[f]),
+                [(float(p.times[i]), int(per_sample[i])) for i in mine],
             )  # fmt: skip
         )
     out.sort(key=lambda c: (-c.value, c.after - c.before, c.entry.name))
     return out
+
+
+SCENE_WIDTH = 320  # px of a scene shown for a candidate
+
+
+def scenes(e: Entry, times: list[float], width: int = SCENE_WIDTH) -> list[Image.Image | None]:
+    """The frames at these times, read from the film again; None where none came.
+
+    One ffmpeg seek each, a few at a time, as ``scout`` samples: the catalog
+    keeps no pictures, so its folder must be reachable.
+    """
+    workers = min(8, os.cpu_count() or 1, max(1, len(times)))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return list(pool.map(lambda t: grab_frame(e.path, t, False, width), times))
 
 
 def tiles_per_film(slugs: list[str]) -> float:

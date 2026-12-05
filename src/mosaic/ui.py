@@ -23,6 +23,7 @@ filters) into config.yaml.
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import hashlib
 import io
@@ -65,6 +66,7 @@ from .config import (
     save_settings,
     save_target_crops,
 )
+from .extract import timecode
 from .imaging import lab_to_rgb
 from .index import TileIndex, index_path, load_index
 from .jobs import JobBusy, JobRunner
@@ -86,6 +88,7 @@ IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp"}
 SAMPLES_PER_REASON = 8
 MAX_BODY = 64 * 1024
 CANDIDATES_SHOWN = 15  # films listed for a colour range, best first
+SCENES_SHOWN = 12  # pictures of a candidate's scenes, those improving the most cells first
 MAX_UPLOAD = 200 * 1024 * 1024
 MAX_UPLOAD_PIXELS = 400_000_000  # Pillow's own bomb check is off (imaging.py)
 # Upload content types and the suffix a saved target gets; Pillow's format must match.
@@ -974,57 +977,106 @@ class Session:
             self._catalog = (stamp, pool)
         return self._catalog[1]
 
-    def catalog_candidates(self, body: dict[str, Any]) -> dict[str, Any]:
-        """The catalog films that would make the cells of one colour range better.
+    def _candidates(
+        self, body: dict[str, Any]
+    ) -> tuple[str, np.ndarray, catalog.Pool, list[catalog.Candidate]]:
+        """The candidates for the colour range ``body`` names, in the mosaic it asks for.
 
-        It works on the mosaic the page shows (the same request as ``match``), so
-        the films it uses add nothing and are left out; a switched-off film of the
-        library is a candidate. One search at a time: a second one is refused.
+        Called with ``_catalog_lock`` held. The films the mosaic uses add nothing
+        that is not in it already and are left out; a switched-off film of the
+        library is a candidate.
         """
         name = body.get("range")
         if not isinstance(name, str) or not name:
             raise ValueError("range: a colour range name is needed")
+        with self.lock:
+            _, _, target, _, a, films, _ = self._assignment(body)
+            pool = self.catalog_pool()
+            features = target.features.reshape(-1, target.features.shape[-1])
+            _, names = coverage.cell_colours(target)
+            idx = np.array([i for i, n in enumerate(names) if n == name], dtype=np.int64)
+            if not len(idx):
+                raise ValueError(f"the target has no cells of {name}")
+            current = a.delta.reshape(-1)[idx]
+            found = catalog.candidates(
+                pool, features[idx], current, a.max_uses,
+                catalog.tiles_per_film(self.index.slugs),
+            )  # fmt: skip
+        return name, current, pool, [c for c in found if c.entry.library_slug not in films]
+
+    def _catalog_busy(self) -> None:
+        """One catalog search or scene fetch at a time: a second one is refused."""
         if not self._catalog_lock.acquire(blocking=False):
             raise Conflict("a catalog search is running already")
+
+    def catalog_candidates(self, body: dict[str, Any]) -> dict[str, Any]:
+        """The catalog films that would make the cells of one colour range better."""
+        self._catalog_busy()
         try:
-            with self.lock:
-                _, _, target, _, a, films, _ = self._assignment(body)
-                pool = self.catalog_pool()
-                features = target.features.reshape(-1, target.features.shape[-1])
-                _, names = coverage.cell_colours(target)
-                idx = np.array([i for i, n in enumerate(names) if n == name], dtype=np.int64)
-                if not len(idx):
-                    raise ValueError(f"the target has no cells of {name}")
-                current = a.delta.reshape(-1)[idx]
-                found = catalog.candidates(
-                    pool, features[idx], current, a.max_uses,
-                    catalog.tiles_per_film(self.index.slugs),
-                )  # fmt: skip
-                # The films of this mosaic add nothing that is not in it already.
-                found = [c for c in found if c.entry.library_slug not in films]
-                return {
-                    "range": name,
-                    "cells": int(len(idx)),
-                    "mean": float(current.mean()),
-                    "searched": len(pool.entries),
-                    "other_grid": pool.other_grid,
-                    "helping": len(found),
-                    "films": [
-                        {
-                            "name": c.entry.name,
-                            "value": c.value,
-                            "before": c.before,
-                            "after": c.after,
-                            "samples": c.samples,
-                            "usable": len(c.entry.features),
-                            "duration": c.entry.duration,
-                            "library": c.entry.library_slug,
-                        }
-                        for c in found[:CANDIDATES_SHOWN]
-                    ],
-                }
+            name, current, pool, found = self._candidates(body)
         finally:
             self._catalog_lock.release()
+        return {
+            "range": name,
+            "cells": int(len(current)),
+            "mean": float(current.mean()),
+            "searched": len(pool.entries),
+            "other_grid": pool.other_grid,
+            "helping": len(found),
+            "films": [
+                {
+                    "name": c.entry.name,
+                    "value": c.value,
+                    "before": c.before,
+                    "after": c.after,
+                    "samples": c.samples,
+                    "usable": len(c.entry.features),
+                    "duration": c.entry.duration,
+                    "library": c.entry.library_slug,
+                }
+                for c in found[:CANDIDATES_SHOWN]
+            ],
+        }
+
+    def catalog_scenes(self, body: dict[str, Any]) -> dict[str, Any]:
+        """The scenes of one candidate film that improve a colour range most, as pictures.
+
+        The film is named, never given by path: it must be a candidate of this
+        range, so only a file of a catalog folder is ever opened. Its frames are
+        read from the film again, so its folder must be reachable.
+        """
+        film = body.get("film")
+        if not isinstance(film, str) or not film:
+            raise ValueError("film: a film of the catalog is needed")
+        self._catalog_busy()
+        try:
+            name, _, _, found = self._candidates(body)
+            c = next((c for c in found if c.entry.name == film), None)
+            if c is None:
+                raise ValueError(f"{film} would not improve {name}")
+            if not c.entry.path.is_file():
+                raise Conflict(f"{film} cannot be read: is the drive of its folder attached?")
+            shown = c.scenes[:SCENES_SHOWN]
+            frames = catalog.scenes(c.entry, [t for t, _ in shown])
+        finally:
+            self._catalog_lock.release()
+        return {
+            "film": film,
+            "range": name,
+            "scenes": [
+                {
+                    "time": t,
+                    "timecode": timecode(t)[:8],
+                    "cells": n,
+                    "image": "data:image/jpeg;base64,"
+                    + base64.b64encode(_jpeg(img, 80)).decode("ascii"),
+                }
+                for (t, n), img in zip(shown, frames, strict=True)
+                if img is not None
+            ],
+            "missing": sum(img is None for img in frames),
+            "more": max(0, len(c.scenes) - len(shown)),
+        }
 
     @staticmethod
     def target_frame(name: str, target: Target) -> dict[str, Any]:
@@ -1364,6 +1416,7 @@ class Handler(BaseHTTPRequestHandler):
             routes = {
                 "/api/match": s.match,
                 "/api/catalog/candidates": s.catalog_candidates,
+                "/api/catalog/scenes": s.catalog_scenes,
                 "/api/filters": s.filters,
                 "/api/save": s.save,
                 "/api/apply": s.apply,
@@ -1379,7 +1432,9 @@ class Handler(BaseHTTPRequestHandler):
             if route is None:
                 return self._error(HTTPStatus.NOT_FOUND, "not found")
             # Matching and the filter samples read tiles, which prepare replaces.
-            busy_paths = ("/api/match", "/api/filters", "/api/catalog/candidates")
+            busy_paths = (
+                "/api/match", "/api/filters", "/api/catalog/candidates", "/api/catalog/scenes",
+            )  # fmt: skip
             if path in busy_paths and (busy := s.library_busy()):
                 raise Conflict(busy)
             return self._json(route(body))

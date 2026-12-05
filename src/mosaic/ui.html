@@ -123,6 +123,8 @@
   .cands { margin-top: 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
            padding: 8px 12px; }
   .cands .lib { color: var(--warn); font-size: 12px; }
+  .cands tr.scenes td { padding: 6px 0 12px; }
+  .cands tr.scenes img { object-fit: contain; background: #000; }
   /* A search that takes a moment locks the page, so clicks cannot pile up requests. */
   .lock { position: fixed; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center;
           background: color-mix(in srgb, var(--bg) 60%, transparent); cursor: wait; }
@@ -615,6 +617,31 @@ async function findFilms(name, row) {
   if (row && row.isConnected) row.focus();
 }
 
+// The film's scenes that improve the range most, read from its file again: a moment
+// per picture, so the page is locked meanwhile. A second click folds them away.
+async function showScenes(button, range) {
+  const tr = button.closest("tr");
+  const next = tr.nextElementSibling;
+  if (next && next.classList.contains("scenes")) { next.remove(); button.textContent = "Scenes"; return; }
+  if (!$("lock").hidden) return;
+  const film = tr.dataset.film;
+  lockPage(`Reading the scenes of ${film} …`);
+  try {
+    const r = await api("/api/catalog/scenes", {...matchBody(), range, film});
+    const notes = [r.more ? `${r.more} more scene(s) help less` : "",
+                   r.missing ? `${r.missing} could not be read` : ""].filter(Boolean).join(" · ");
+    const row = document.createElement("tr");
+    row.className = "scenes";
+    row.innerHTML = `<td colspan="5"><div class="samples">${r.scenes.map((sc) => `<figure>
+      <img src="${sc.image}" alt="${esc(film)} at ${sc.timecode}">
+      <figcaption>${sc.timecode} · ${sc.cells} cells</figcaption></figure>`).join("")}</div>
+      ${notes ? `<div class="small muted">${notes}</div>` : ""}</td>`;
+    tr.after(row);
+    button.textContent = "Hide scenes";
+  } catch (e) { $("err").textContent = e.message; }
+  finally { unlockPage(); if (button.isConnected) button.focus(); }
+}
+
 // Like ticking the film under Films: unsaved until Save, the preview follows, and the
 // range is searched again for the mosaic with the film in it.
 function switchOn(button) {
@@ -632,7 +659,8 @@ function showCandidates(c) {
     <span class="small muted">${c.cells} cells, mean ΔE ${fmt(c.mean, 0)} in the mosaic now ·
     ${c.helping} of ${c.searched} films would improve them</span>
     <button type="button" id="cclose">Close</button></div>`;
-  const rows = c.films.map((f) => `<tr><td>${esc(f.name)}${f.library
+  const rows = c.films.map((f) => `<tr data-film="${esc(f.name)}"><td>${esc(f.name)}
+    <button type="button" class="foldbtn" data-scenes>Scenes</button>${f.library
       ? ` <span class="lib">in the library, switched off</span>
          <button type="button" class="foldbtn" data-on="${esc(f.library)}">Switch on</button>` : ""}</td>
     <td>${f.value}</td><td>${fmt(f.before, 0)} → ${fmt(f.after, 0)}</td>
@@ -649,6 +677,7 @@ function showCandidates(c) {
     you Save; add another film to <code>sources</code> and run extract, prepare and index to use it.</div>`;
   $("cands").hidden = false;
   for (const b of $("cands").querySelectorAll("[data-on]")) b.addEventListener("click", () => switchOn(b));
+  for (const b of $("cands").querySelectorAll("[data-scenes]")) b.addEventListener("click", () => showScenes(b, c.range));
   $("cclose").addEventListener("click", () => {
     $("cands").hidden = true; picked = null;
     for (const el of document.querySelectorAll("[data-range]")) el.classList.remove("on");
