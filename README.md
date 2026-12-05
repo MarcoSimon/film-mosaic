@@ -265,7 +265,8 @@ ranges, with the ΔE the mosaic reaches there and how often their tiles repeat.
 Once `mosaic catalog` has sampled a folder of films, a click on any range lists
 the catalog films that would make it better, best first: the same estimate as
 `mosaic catalog --match`, for the mosaic the page shows, its switched-off films
-included. The page stays locked while the search runs (usually well under a
+included: *Switch on* puts one into the mosaic like its box under Films (unsaved
+until you Save) and searches the range again. The page stays locked while the search runs (usually well under a
 second), so clicks cannot pile up searches, and the server refuses a second one
 meanwhile. Catalog folders added to `config.yaml` count without a restart.
 

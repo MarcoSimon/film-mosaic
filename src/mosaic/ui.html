@@ -562,13 +562,19 @@ function showMatch() {
     `<b>${esc(r.name)}</b> — ${r.cells} cells (${fmt(100 * r.share)} %), mean ΔE ${fmt(r.mean, 0)}
      in the mosaic (best ${fmt(r.best, 0)}), each tile used ${fmt(r.repeat)}× on average`)).join("");
   showCatalogHint();
-  // Films found for another mosaic (settings or library changed) no longer fit it.
-  if (picked && pickedFor !== mosaicKey()) { picked = null; $("cands").hidden = true; }
+  // Films found for another mosaic (settings or library changed) no longer fit it;
+  // after "Switch on" the same range is searched again for the new mosaic.
+  if (picked && pickedFor !== mosaicKey()) {
+    const again = research === picked ? picked : null;
+    research = null; picked = null; $("cands").hidden = true;
+    if (again) findFilms(again, document.querySelector(`[data-range="${CSS.escape(again)}"]`));
+  }
 }
 
 // ------------------------------------------------------------ catalog search
 
 let picked = null, pickedFor = null;  // the colour range whose films are shown, for which mosaic
+let research = null;  // the range to search again once a switched-on film is in the mosaic
 function mosaicKey() { return `${generation} ${JSON.stringify(matchBody())}`; }
 function catalogFilms() { return state && state.catalog ? state.catalog.films : 0; }
 function rangeRow(name, colour, text) {
@@ -609,6 +615,16 @@ async function findFilms(name, row) {
   if (row && row.isConnected) row.focus();
 }
 
+// Like ticking the film under Films: unsaved until Save, the preview follows, and the
+// range is searched again for the mosaic with the film in it.
+function switchOn(button) {
+  filmOn[button.dataset.on] = true;
+  button.disabled = true;
+  button.textContent = "Switching on …";
+  research = picked;
+  showFilmSummary(); refreshFilmPanel(); refreshFilterTable(); updateMatch();
+}
+
 function hours(s) { const m = Math.round(s / 60); return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")} h`; }
 
 function showCandidates(c) {
@@ -617,7 +633,8 @@ function showCandidates(c) {
     ${c.helping} of ${c.searched} films would improve them</span>
     <button type="button" id="cclose">Close</button></div>`;
   const rows = c.films.map((f) => `<tr><td>${esc(f.name)}${f.library
-      ? ' <span class="lib">in the library, switched off: switch it on under Films</span>' : ""}</td>
+      ? ` <span class="lib">in the library, switched off</span>
+         <button type="button" class="foldbtn" data-on="${esc(f.library)}">Switch on</button>` : ""}</td>
     <td>${f.value}</td><td>${fmt(f.before, 0)} → ${fmt(f.after, 0)}</td>
     <td>${f.samples} of ${f.usable}</td><td>${hours(f.duration)}</td></tr>`).join("");
   const table = c.films.length ? `<table><tr><th>Film</th><th>Cells better</th><th>ΔE now → with it</th>
@@ -628,9 +645,10 @@ function showCandidates(c) {
   $("cands").innerHTML = head + table + regrid + `<div class="small muted" style="margin-top:6px">
     An estimate from the samples of <code>mosaic catalog</code>: a cell counts where a sample is at least
     5 ΔE better than the tile the mosaic places there now, a film for no more cells than its matching
-    samples could fill as tiles. Add a film to <code>sources</code> and run extract, prepare and index
-    to use it.</div>`;
+    samples could fill as tiles. "Switch on" puts a film of the library into the mosaic, unsaved until
+    you Save; add another film to <code>sources</code> and run extract, prepare and index to use it.</div>`;
   $("cands").hidden = false;
+  for (const b of $("cands").querySelectorAll("[data-on]")) b.addEventListener("click", () => switchOn(b));
   $("cclose").addEventListener("click", () => {
     $("cands").hidden = true; picked = null;
     for (const el of document.querySelectorAll("[data-range]")) el.classList.remove("on");
