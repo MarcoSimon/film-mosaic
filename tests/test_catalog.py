@@ -253,3 +253,9 @@ def test_a_candidate_lists_its_scenes_by_the_cells_they_improve():
     film = _entry("film.mp4", _lab_cells(REDDISH, (10, 0, 0), GREENISH))  # at 0 s, 1 s, 2 s
     (c,) = catalog.candidates(catalog.pool([film], grid=2), cells, current, None, 1000)
     assert c.scenes == [(2.0, 3), (0.0, 1)]  # the green sample fills three cells
+
+
+def test_no_list_samples_and_prints_no_list(films, capsys):
+    main(["-c", str(films / "config.yaml"), "catalog", "--samples", "4", "--no-list"])
+    out = capsys.readouterr().out
+    assert "2 sampled now" in out and "green.mp4" not in out and "Estimated" not in out

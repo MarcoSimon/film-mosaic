@@ -124,6 +124,12 @@
            padding: 8px 12px; }
   .cands .lib { color: var(--warn); font-size: 12px; }
   .cands tr.scenes td { padding: 6px 0 12px; }
+  .cands .addbar { display: flex; gap: 10px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
+  .addform { margin-top: 8px; padding: 10px 12px; border: 1px solid var(--accent); border-radius: 8px; }
+  .addform .film { display: grid; grid-template-columns: 1fr 1.2fr; gap: 8px; align-items: center; margin: 4px 0; }
+  .addform input[type=text] { padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px;
+       background: var(--bg); color: var(--ink); font: inherit; }
+  .addform .row { margin-top: 8px; gap: 8px; }
   .cands tr.scenes img { object-fit: contain; background: #000; }
   /* A search that takes a moment locks the page, so clicks cannot pile up requests. */
   .lock { position: fixed; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center;
@@ -591,6 +597,12 @@ function showCatalogHint() {
     ? "To find films for a colour range: set <code>paths.catalog_dirs</code> in config.yaml and run <code>mosaic catalog</code>."
     : !c.films ? "The catalog is empty: run <code>mosaic catalog</code> to sample the films of its folders."
     : `Click a colour range: films of the catalog (${c.films}) that would make it better.`;
+  if (c && c.folders.length) {
+    $("cathint").insertAdjacentHTML("beforeend", ` <button type="button" class="foldbtn" id="catupdate"
+      title="Sample the films that are new in the catalog folders (mosaic catalog)">Update catalog</button>`);
+    $("catupdate").disabled = !!(job && job.state === "running");
+    $("catupdate").addEventListener("click", updateCatalog);
+  }
 }
 
 // Lock the page while a request runs that takes a moment: no click can start another.
@@ -642,6 +654,73 @@ async function showScenes(button, range) {
   finally { unlockPage(); if (button.isConnected) button.focus(); }
 }
 
+// ------------------------------------------------- adding films to the library
+
+const ADD_AT_ONCE = 10;
+let addInfo = {free: null, per: 200};
+function ticked() { return [...$("cands").querySelectorAll("[data-add]:checked")].map((b) => b.closest("tr")); }
+function countTicked() {
+  const n = ticked().length;
+  $("addcount").textContent = n;
+  $("addsel").disabled = n === 0 || n > ADD_AT_ONCE || !!(job && job.state === "running");
+  $("addform").hidden = true;
+}
+
+// The names the films get in sources, editable, and what adding them costs.
+function showAddForm() {
+  const rows = ticked();
+  const mb = rows.length * addInfo.per;
+  const free = addInfo.free === null ? "" : `; ${(addInfo.free / 1024).toFixed(0)} GB are free`;
+  const low = addInfo.free !== null && addInfo.free < 2 * mb;
+  $("addform").innerHTML = `<div class="small"><b>Add ${rows.length} film(s) to the library</b> under these names:</div>
+    ${rows.map((tr, i) => `<div class="film"><span class="small muted">${esc(tr.dataset.film)}</span>
+      <input type="text" data-name="${i}" value="${esc(tr.dataset.suggest)}" maxlength="120"
+             aria-label="Name for ${esc(tr.dataset.film)}"></div>`).join("")}
+    <div class="small muted">About ${mb} MB of frames and tiles${free}.${low ? ' <span class="error">That is tight.</span>' : ""}
+      Extracting takes a few minutes per film; the preview keeps working meanwhile.
+      The films are switched on in this project (${esc(state.project)}) and off in every other one.
+      ${unsaved() ? "<br>They are cut with the saved settings: unsaved changes on this page do not count." : ""}</div>
+    <div class="row"><button type="button" class="primary" id="addgo">Add and extract</button>
+      <button type="button" id="addno">Cancel</button></div>
+    <div class="small" id="addmsg"></div>`;
+  $("addform").hidden = false;
+  $("addno").addEventListener("click", () => { $("addform").hidden = true; });
+  $("addgo").addEventListener("click", () => addFilms(rows));
+  $("addform").querySelector("input").focus();
+}
+
+async function addFilms(rows) {
+  const films = rows.map((tr, i) => ({film: tr.dataset.film,
+                                      name: $("addform").querySelector(`[data-name="${i}"]`).value}));
+  $("addgo").disabled = true;
+  try {
+    const res = await api("/api/catalog/add", {project: state.project, films});
+    $("addform").hidden = true;
+    research = picked;  // once they are in the index, the range is searched again without them
+    job = res.job; showJob(); poll();
+  } catch (e) {
+    $("addmsg").innerHTML = `<span class="error">${esc(e.message)}</span>`;
+    $("addgo").disabled = false;
+  }
+}
+
+async function updateCatalog() {
+  try { job = (await api("/api/catalog/update", {})).job; showJob(); poll(); }
+  catch (e) { $("err").textContent = e.message; }
+}
+
+// After a job: the catalog may hold new films, the library new ones from it.
+async function afterJob(done) {
+  if (done.steps.includes("catalog")) {
+    try { state.catalog = (await api("/api/state")).catalog; } catch (e) { return; }
+    showCatalogHint();
+    if (result) showMatch();
+    if (picked) findFilms(picked, null);
+  } else if (done.films && done.films.length && done.state !== "done") {
+    research = null;  // nothing was added; the list stands as it is
+  }
+}
+
 // Like ticking the film under Films: unsaved until Save, the preview follows, and the
 // range is searched again for the mosaic with the film in it.
 function switchOn(button) {
@@ -659,7 +738,8 @@ function showCandidates(c) {
     <span class="small muted">${c.cells} cells, mean ΔE ${fmt(c.mean, 0)} in the mosaic now ·
     ${c.helping} of ${c.searched} films would improve them</span>
     <button type="button" id="cclose">Close</button></div>`;
-  const rows = c.films.map((f) => `<tr data-film="${esc(f.name)}"><td>${esc(f.name)}
+  const rows = c.films.map((f) => `<tr data-film="${esc(f.name)}" data-suggest="${esc(f.suggest)}"><td>${f.library ? ""
+      : `<input type="checkbox" data-add aria-label="Add ${esc(f.name)} to the library"> `}${esc(f.name)}
     <button type="button" class="foldbtn" data-scenes>Scenes</button>${f.library
       ? ` <span class="lib">in the library, switched off</span>
          <button type="button" class="foldbtn" data-on="${esc(f.library)}">Switch on</button>` : ""}</td>
@@ -670,14 +750,21 @@ function showCandidates(c) {
     : '<div class="muted">No film of the catalog would make these cells better by at least 5 ΔE.</div>';
   const regrid = c.other_grid ? `<div class="note small">${c.other_grid} film(s) were sampled for
     another index grid: run <code>mosaic catalog</code> to sample them again.</div>` : "";
-  $("cands").innerHTML = head + table + regrid + `<div class="small muted" style="margin-top:6px">
+  const addbar = c.films.some((f) => !f.library) ? `<div class="addbar">
+    <button type="button" class="foldbtn" id="addsel" disabled>Add the ticked films to the library …</button>
+    <span class="small muted">ticked: <span id="addcount">0</span> (at most ${ADD_AT_ONCE})</span></div>
+    <div class="addform" id="addform" hidden></div>` : "";
+  addInfo = {free: c.disk_free_mb, per: c.film_mb};
+  $("cands").innerHTML = head + table + addbar + regrid + `<div class="small muted" style="margin-top:6px">
     An estimate from the samples of <code>mosaic catalog</code>: a cell counts where a sample is at least
     5 ΔE better than the tile the mosaic places there now, a film for no more cells than its matching
     samples could fill as tiles. "Switch on" puts a film of the library into the mosaic, unsaved until
-    you Save; add another film to <code>sources</code> and run extract, prepare and index to use it.</div>`;
+    you Save; ticked films are added to the library, which extracts, prepares and indexes them.</div>`;
   $("cands").hidden = false;
   for (const b of $("cands").querySelectorAll("[data-on]")) b.addEventListener("click", () => switchOn(b));
   for (const b of $("cands").querySelectorAll("[data-scenes]")) b.addEventListener("click", () => showScenes(b, c.range));
+  for (const b of $("cands").querySelectorAll("[data-add]")) b.addEventListener("change", countTicked);
+  if ($("addsel")) $("addsel").addEventListener("click", showAddForm);
   $("cclose").addEventListener("click", () => {
     $("cands").hidden = true; picked = null;
     for (const el of document.querySelectorAll("[data-range]")) el.classList.remove("on");
@@ -1499,7 +1586,9 @@ async function checkLibrary() {
 }
 
 function showJobStatus(st) {
+  const was = job && job.state === "running" ? job : null;
   job = st.job;
+  if (was && !(job && job.state === "running")) afterJob(job);
   if (st.build) showBuild(st.build);
   const wasBusy = busy;
   busy = st.busy;
@@ -1544,6 +1633,8 @@ function keepFilmsSaved() {
 function showJob(outputDir) {
   const running = !!(job && job.state === "running");
   $("save").disabled = $("apply").disabled = running;
+  if ($("catupdate")) $("catupdate").disabled = running;
+  if ($("addsel")) $("addsel").disabled = running || ticked().length === 0 || ticked().length > ADD_AT_ONCE;
   $("jobcancel").disabled = !running;
   $("jobcancel").hidden = !running;
   if (!job) { $("job").hidden = true; return; }
@@ -1562,7 +1653,8 @@ function showJob(outputDir) {
   $("jobline").textContent = "";
   if (job.state === "done") {
     $("jobstep").innerHTML = `<span class="up"><b>Done</b></span> ${job.steps.join(" → ")} in ${job.seconds} s` +
-      (outputDir ? `<br><span class="muted">Written to <code>${esc(outputDir)}</code></span>` : "");
+      (outputDir && job.steps.includes("render")
+        ? `<br><span class="muted">Written to <code>${esc(outputDir)}</code></span>` : "");
   } else if (job.state === "cancelled") {
     $("jobstep").innerHTML = `<span class="note"><b>Cancelled</b> during ${esc(job.name)}</span>`;
   } else {

@@ -19,6 +19,7 @@ import copy
 import io
 import json
 import os
+import re
 import subprocess
 import time
 from collections import defaultdict
@@ -84,6 +85,12 @@ class Scouting:
     @property
     def usable(self) -> list[Sample]:
         return [s for s in self.samples if not s.reason]
+
+
+def bar_label(name: str, width: int = 30) -> str:
+    """A name for a progress bar's description: the page reads ``:`` and ``|`` as its
+    separators, so a film called "Mission: Impossible" must not carry them."""
+    return re.sub(r"[:|]", " ", name)[:width]
 
 
 def sample_times(duration: float, n: int, skip_start: float, skip_end: float) -> list[float]:
@@ -165,7 +172,7 @@ def take_samples(
             tqdm(
                 pool.map(lambda t: grab_frame(path, t, deinterlace), times),
                 total=len(times),
-                desc=f"scout {path.stem[:30]}",
+                desc=f"scout {bar_label(path.stem)}",
                 unit="frame",
                 leave=False,
             )

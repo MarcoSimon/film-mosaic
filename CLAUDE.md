@@ -217,6 +217,16 @@ specific to this project and wins wherever the two differ.
   `.app` inert; the server takes a non-blocking lock and answers 409 to a second
   request (`Session._catalog_lock`). A new on-demand action that can take time
   gets both, not a spinner alone.
+- **Adding a catalog film from the page is undone if it does not reach the index.**
+  `Session.add_films` writes the sources (`config.add_sources`), puts the names on
+  `films_off` of every other project (`config.edit_films_off`, which returns what
+  it added) and starts `extract-films` (`extract --force`: a cancelled try may
+  have left frames), `prepare-films`, `index`, the film slugs passed to the job
+  (`jobs.FILM_STEPS`). `_adding` remembers what was written; a failed or
+  cancelled step calls `_take_back`, and a good `index` always reloads, because
+  `self.cfg` does not hold the new sources. It refuses while the library's tiles
+  are cut for another size (`needs_prepare`): one film at another pixel size
+  would break `load_index`.
 - **Catalog scenes are opened by name, never by path.** `/api/catalog/scenes`
   takes a film name and accepts it only as a candidate of the range, so the
   only files ffmpeg opens are catalog entries of `paths.catalog_dirs`. The

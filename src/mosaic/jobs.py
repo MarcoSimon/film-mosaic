@@ -34,7 +34,15 @@ STEPS = {
     "prepare-photos": ["prepare", "--film", "photos"],
     "index": ["index"],
     "render": ["render"],
+    # Films added from the catalog: only theirs, extracted afresh (a cancelled earlier
+    # try may have left frames behind), then cut at the library's tile size.
+    "extract-films": ["extract", "--force"],
+    "prepare-films": ["prepare"],
+    "catalog": ["catalog", "--no-list"],
 }
+# Steps that take the job's films, each as ``--film <slug>``.
+FILM_STEPS = {"extract-films", "prepare-films"}
+_SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 LOG_LINES = 200
 CANCEL_GRACE_S = 10.0
 WINDOWS = sys.platform == "win32"
@@ -49,8 +57,9 @@ class JobBusy(Exception):
 class Job:
     """One run of one or more steps; its fields are read through ``status``."""
 
-    def __init__(self, steps: list[str]):
+    def __init__(self, steps: list[str], films: list[str] | None = None):
         self.steps = steps
+        self.films = films or []  # slugs for the FILM_STEPS
         self.step = 0
         self.state = "running"  # running | done | failed | cancelled
         self.bar = ""  # what the current tqdm bar counts
@@ -67,6 +76,7 @@ class Job:
         end = self.finished or time.monotonic()
         return {
             "steps": self.steps,
+            "films": self.films,
             "step": self.step,
             "name": self.steps[min(self.step, len(self.steps) - 1)],
             "state": self.state,
@@ -102,8 +112,13 @@ class JobRunner:
 
     def _mosaic(self, step: str) -> list[str]:
         project = ["-p", self.project] if self.project else []
+        films: list[str] = []
+        if step in FILM_STEPS:
+            with self.lock:
+                for slug in self.job.films if self.job else []:
+                    films += ["--film", slug]
         return [sys.executable, "-m", "mosaic.cli", "-c", str(self.config_path), *project,
-                *STEPS[step]]  # fmt: skip
+                *STEPS[step], *films]  # fmt: skip
 
     @property
     def running(self) -> Job | None:
@@ -114,14 +129,20 @@ class JobRunner:
         with self.lock:
             return self.job.status() if self.job else None
 
-    def start(self, steps: list[str]) -> dict[str, Any]:
+    def start(self, steps: list[str], films: list[str] | None = None) -> dict[str, Any]:
         unknown = [s for s in steps if s not in STEPS]
         if unknown or not steps:
             raise ValueError(f"unknown steps {unknown}")
+        films = list(films or [])
+        if any(s in FILM_STEPS for s in steps) != bool(films):
+            raise ValueError("films go with extract-films and prepare-films, and only with them")
+        bad = [f for f in films if not _SLUG.fullmatch(f)]
+        if bad:
+            raise ValueError(f"not a film slug: {bad}")
         with self.lock:
             if self.job and self.job.state == "running":
                 raise JobBusy(f"{self.job.steps[self.job.step]} is still running")
-            job = self.job = Job(list(steps))
+            job = self.job = Job(list(steps), films)
         threading.Thread(target=self._run, args=(job,), daemon=True).start()
         with self.lock:
             return job.status()

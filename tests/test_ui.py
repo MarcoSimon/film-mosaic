@@ -1257,3 +1257,101 @@ def test_the_scenes_of_a_candidate_are_read_from_its_file(server, project):
     assert call(base + "/api/catalog/scenes", {**body, "film": ""})[0] == 400
     status, res = call(base + "/api/catalog/scenes", {**body, "film": "gone.mp4"})
     assert status == 409 and b"drive" in res  # in the catalog, not on disk
+
+
+def _fake_steps(session, fail_at=None):
+    """Steps that only succeed, or fail at one step: no film is really extracted."""
+    ok = [sys.executable, "-c", "pass"]
+    fail = [sys.executable, "-c", "raise SystemExit(1)"]
+    session.jobs.command = lambda step: fail if step == fail_at else ok
+
+
+def _wait_job(session):
+    t0 = time.monotonic()
+    while session.jobs.running:
+        assert time.monotonic() - t0 < 30, "the job did not end"
+        time.sleep(0.05)
+    return session.jobs.status()
+
+
+def _two_projects(project):
+    (project / "projects" / "other.yaml").write_text(
+        (project / "projects" / "default.yaml").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+
+
+def test_catalog_films_join_the_library_on_in_this_project_off_in_others(server, project):
+    base, session = server
+    _two_projects(project)
+    name, cells = _range_cells(session, MATCH)
+    (project / "new.mp4").write_bytes(b"a film")
+    _catalog(project, session, {"new.mp4": cells, "film.mp4": cells})
+    _fake_steps(session)
+    body = {"project": "default", "films": [{"film": "new.mp4", "name": "  New   Film  "}]}
+    status, res = call(base + "/api/catalog/add", body)
+    res = json.loads(res)
+    assert status == 200, res
+    assert res["added"] == ["New Film"] and res["job"]["films"] == ["new-film"]
+    assert res["job"]["steps"] == ["extract-films", "prepare-films", "index"]
+    assert _wait_job(session)["state"] == "done"
+    cfg = Config.load(project / "config.yaml")
+    (src,) = [s for s in cfg.sources() if s.slug == "new-film"]
+    assert src.path == (project / "new.mp4").resolve() and src.enabled
+    other = Config.load(project / "config.yaml", "other")
+    assert other.films_off == {"New Film"}
+    assert "new-film" in session.sources  # the session took the new source
+
+
+def test_a_failed_or_cancelled_addition_is_taken_back(server, project):
+    base, session = server
+    _two_projects(project)
+    before = (project / "config.yaml").read_text(encoding="utf-8")
+    other = (project / "projects" / "other.yaml").read_text(encoding="utf-8")
+    _, cells = _range_cells(session, MATCH)
+    (project / "new.mp4").write_bytes(b"a film")
+    _catalog(project, session, {"new.mp4": cells})
+    before = (project / "config.yaml").read_text(encoding="utf-8")
+    _fake_steps(session, fail_at="extract-films")
+    body = {"project": "default", "films": [{"film": "new.mp4", "name": "New"}]}
+    assert call(base + "/api/catalog/add", body)[0] == 200
+    assert _wait_job(session)["state"] == "failed"
+    assert (project / "config.yaml").read_text(encoding="utf-8") == before
+    assert (project / "projects" / "other.yaml").read_text(encoding="utf-8") == other
+
+
+def test_adding_films_is_checked(server, project):
+    base, session = server
+    _, cells = _range_cells(session, MATCH)
+    (project / "new.mp4").write_bytes(b"a film")
+    _catalog(project, session, {"new.mp4": cells, "film.mp4": cells, "gone.mp4": cells})
+    _fake_steps(session)
+
+    def add(films, project_name="default"):
+        status, res = call(base + "/api/catalog/add", {"project": project_name, "films": films})
+        return status, json.loads(res).get("error", "")
+
+    assert add([])[0] == 400
+    assert add([{"film": "../config.yaml", "name": "X"}])[0] == 400  # a name, never a path
+    assert "library already" in add([{"film": "film.mp4", "name": "X"}])[1]
+    assert "taken" in add([{"film": "new.mp4", "name": "Film"}])[1]  # the library's Film
+    assert "taken" in add([{"film": "new.mp4", "name": "Photos"}])[1]
+    assert add([{"film": "new.mp4", "name": "   "}])[0] == 400
+    assert "control" in add([{"film": "new.mp4", "name": "A\x00B"}])[1]
+    assert add([{"film": "new.mp4", "name": "x" * 121}])[0] == 400
+    assert add([{"film": "new.mp4", "name": f"F{i}"} for i in range(11)])[0] == 400
+    assert add([{"film": "gone.mp4", "name": "Gone"}])[0] == 409  # its file is not there
+    assert add([{"film": "new.mp4", "name": "New"}], "other")[0] == 409  # another project's
+    two = [{"film": "new.mp4", "name": "New"}, {"film": "new.mp4", "name": "Again"}]
+    assert "library already" in add(two)[1]
+    assert "New" not in (project / "config.yaml").read_text(encoding="utf-8")  # nothing written
+
+
+def test_the_catalog_is_updated_as_a_job(server, project):
+    base, session = server
+    status, res = call(base + "/api/catalog/update", {})
+    assert status == 400 and b"catalog_dirs" in res
+    _catalog(project, session, {})
+    _fake_steps(session)
+    status, res = call(base + "/api/catalog/update", {})
+    assert status == 200 and json.loads(res)["job"]["steps"] == ["catalog"]
+    assert _wait_job(session)["state"] == "done"

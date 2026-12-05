@@ -268,7 +268,14 @@ the catalog films that would make it better, best first: the same estimate as
 included: *Switch on* puts one into the mosaic like its box under Films (unsaved
 until you Save) and searches the range again. *Scenes* shows what in a film it
 is: the frames of its samples that improve the range most (up to 12), read from
-the film again, so its drive must be attached. The page stays locked while a search or the scenes run (usually under a
+the film again, so its drive must be attached. Tick films and *Add the ticked
+films to the library* to take them in: each gets a name for `sources` (proposed
+from its file name, editable), is switched on in this project and listed under
+`films_off` in every other one, so their mosaics stay as they were, and a job
+extracts, prepares and indexes them, with progress and Cancel like Save and
+apply. A job that fails or is cancelled takes the films out of `config.yaml`
+and the projects again. *Update catalog* samples the films that are new in the
+catalog folders, like `mosaic catalog`. The page stays locked while a search or the scenes run (usually under a
 second), so clicks cannot pile up requests, and the server refuses a second one
 meanwhile. Catalog folders added to `config.yaml` count without a restart.
 
