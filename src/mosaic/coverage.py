@@ -119,12 +119,19 @@ def _with_legend(img: Image.Image, vmax: float) -> Image.Image:
     return canvas
 
 
+def cell_colours(target: Target) -> tuple[np.ndarray, list[str]]:
+    """Every cell's mean Lab colour (cells, 3) and its colour range name, row by row."""
+    features = target.features.reshape(-1, target.features.shape[-1])
+    lab = features.reshape(len(features), -1, 3).mean(axis=1)
+    return lab, [colour_name(v) for v in lab]
+
+
 def gaps(
     target: Target, values: np.ndarray, bad: float
 ) -> list[tuple[str, int, float, np.ndarray]]:
     """Group the poorly covered cells by named colour range, worst first."""
     rows, cols = values.shape
-    lab = target.features.reshape(rows, cols, -1, 3).mean(axis=2)
+    lab = cell_colours(target)[0].reshape(rows, cols, 3)
     groups: dict[str, list[tuple[float, np.ndarray]]] = defaultdict(list)
     for r, c in zip(*np.nonzero(values > bad), strict=True):
         groups[colour_name(lab[r, c])].append((float(values[r, c]), lab[r, c]))

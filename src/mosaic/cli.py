@@ -242,8 +242,7 @@ def cmd_profile(cfg: Config, args: argparse.Namespace) -> None:
 
 def cmd_catalog(cfg: Config, args: argparse.Namespace) -> None:
     from . import profile as prof
-    from . import scout
-    from .catalog import scan, to_profile, to_scouting
+    from .catalog import scan, to_profile
 
     if not cfg.catalog_dirs:
         raise SystemExit("no catalog folders: set paths.catalog_dirs in config.yaml")
@@ -260,34 +259,7 @@ def cmd_catalog(cfg: Config, args: argparse.Namespace) -> None:
     )
     limit = args.limit or None
     if args.match:
-        _, target, library_best = _scout_target(cfg, args.target, None)
-        bad = float(cfg["coverage"]["bad_delta_e"])
-        runs = [to_scouting(e) for e in result.entries]
-        for r in runs:
-            if r.error is None:
-                scout.compare(r, target, library_best, bad, args.range)
-        # A film that improves nothing is left out: with many films and no gain, a
-        # list of them all would only be sorted by name.
-        helping = sorted((r for r in runs if r.gain > 0), key=lambda r: -r.gain)
-        unreadable = sum(r.error is not None for r in runs)
-        scope = " of these ranges" if args.range else ""
-        print(
-            f"\n{len(helping)} of {len(runs)} film(s) improve poorly covered cells{scope}"
-            + (f"; {unreadable} could not be read" if unreadable else "")
-        )
-        if not helping:
-            print(
-                "None of them would help this target there. Without --match, --range ranks"
-                "\nthe films by their share of a colour range, which shows what they offer."
-            )
-            return
-        print()
-        print(scout.report(helping[:limit], args.samples, args.range, args.top))
-        print(
-            "\nAn estimate like 'scout': even time steps, no sharpness filter or dedupe, the"
-            "\nbest possible match before the repetition rules. Ranked by the ΔE gained over"
-            "\nthe poorly covered cells (coverage.bad_delta_e)."
-        )
+        _catalog_match(cfg, args, result.entries, limit)
         return
     profiles = [to_profile(e) for e in result.entries]
     if args.range:
@@ -298,6 +270,53 @@ def cmd_catalog(cfg: Config, args: argparse.Namespace) -> None:
         "\nEstimated from samples taken like 'scout' does. Shares count samples by their mean"
         "\ncolour: a film that has a colour range need not match every cell of a target;"
         "\n--match ranks the films for the project's target."
+    )
+
+
+def _catalog_match(cfg: Config, args: argparse.Namespace, entries: list, limit: int | None) -> None:
+    """The films that would make cells of the target better than the mosaic does now."""
+    import numpy as np
+
+    from .catalog import candidates, pool, report_candidates, tiles_per_film
+    from .coverage import cell_colours
+    from .index import index_path
+    from .matching import load_target
+    from .scout import NO_LIBRARY_DELTA_E
+
+    if any(index_path(cfg, s.slug).exists() for s in cfg.mosaic_sources()):
+        _, index, target, a = _match(cfg, argparse.Namespace(grid=None, target=args.target))
+        delta, max_uses, per_film = a.delta.reshape(-1), a.max_uses, tiles_per_film(index.slugs)
+    else:  # the first film: every cell is missing
+        layout, path = cfg.layout(), _target(cfg, args.target)
+        target = load_target(path, layout, int(cfg["index"]["grid"]), cfg.target_crop(path))
+        delta = np.full(layout.cells, NO_LIBRARY_DELTA_E)
+        max_uses, per_film = cfg["render"]["max_uses_per_tile"], tiles_per_film([])
+        print(f"library        empty; target {path.name}")
+    flat = target.features.reshape(-1, target.features.shape[-1])
+    _, names = cell_colours(target)
+    words = [w.lower() for w in args.range or []]
+    idx = [i for i, n in enumerate(names) if not words or any(w in n for w in words)]
+    if not idx:
+        raise SystemExit("the target has no cells in these colour ranges")
+    current = delta[idx]
+    scope = " of these ranges" if words else ""
+    print(f"cells          {len(idx)}{scope}, mean ΔE {current.mean():.1f} in the mosaic now")
+    # Films the mosaic uses already add nothing new; switched-off ones are candidates.
+    used = {s.slug for s in cfg.mosaic_sources()}
+    p = pool([e for e in entries if e.library_slug not in used], int(cfg["index"]["grid"]))
+    found = candidates(p, flat[idx], current, max_uses, per_film)
+    print(f"\n{len(found)} of {len(p.entries)} film(s) would improve cells{scope}")
+    if not found:
+        print("None of them would make a cell better by at least 5 ΔE.")
+    if p.other_grid:
+        print(f"{p.other_grid} film(s) were sampled for another index.grid: run 'mosaic catalog'")
+    if found:
+        print()
+        print(report_candidates(found[:limit], [names[i] for i in idx], args.top))
+    print(
+        "\nAn estimate: a sample counts where it is at least 5 ΔE better than the tile the"
+        "\nmosaic places there now, after the repetition rules, and a film for no more cells"
+        "\nthan its matching samples could fill as tiles."
     )
 
 
@@ -463,7 +482,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument(
         "--match",
         action="store_true",
-        help="rank by what each film would add to the project's target, like scout",
+        help="rank by the cells of the project's target each film would make better",
     )
     sp.add_argument("--target", help="target image for --match (overrides render.target)")
     sp.add_argument("--top", type=int, default=6, help="colour ranges shown per film")

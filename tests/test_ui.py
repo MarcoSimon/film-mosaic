@@ -1132,3 +1132,96 @@ def test_a_project_changed_outside_the_page_is_picked_up(server, project):
     st = json.loads(call(base + "/api/job")[1])
     assert st["project"] == "other" and st["project_generation"] == 2
     assert session.cfg["render"]["tint"] == 0.05 and session.jobs.project == "other"
+
+
+# ------------------------------------------------------------------- catalog
+
+
+def _catalog(project, session, films):
+    """Catalog entries for the project folder itself, as ``mosaic catalog`` writes them.
+
+    ``films`` maps a file name to the features of its samples.
+    """
+    import mosaic.catalog as catalog
+
+    text = (project / "config.yaml").read_text(encoding="utf-8")
+    (project / "config.yaml").write_text("paths: {catalog_dirs: ['.']}\n" + text, encoding="utf-8")
+    cfg = Config.load(project / "config.yaml")
+    store = catalog.store_dir(cfg, project)
+    stat = (project / "config.yaml").stat()
+    for name, features in films.items():
+        f = np.asarray(features, dtype=np.float32)
+        entry = catalog.Entry(
+            project / name, name, 3600.0, len(f), np.arange(len(f), dtype=float), f,
+            f.reshape(len(f), -1, 3).mean(axis=1), 1.0,
+        )  # fmt: skip
+        catalog.write_entry(catalog.entry_file(store, name), entry, stat, {})
+
+
+def _range_cells(session, body):
+    """The largest colour range of the target and the features of its cells."""
+    from mosaic.coverage import cell_colours
+
+    with session.lock:
+        _, _, target, _, a, _, _ = session._assignment(body)
+    _, names = cell_colours(target)
+    name = max(set(names), key=names.count)
+    feats = target.features.reshape(-1, target.features.shape[-1])
+    return name, feats[[i for i, n in enumerate(names) if n == name]]
+
+
+def test_match_lists_every_colour_range_of_the_target(server):
+    base, session = server
+    res = json.loads(call(base + "/api/match", MATCH)[1])
+    ranges = res["ranges"]
+    assert sum(r["cells"] for r in ranges) == res["summary"]["cells"]
+    assert all(r["mean"] >= r["best"] and r["repeat"] >= 1 for r in ranges)
+    assert {g["name"] for g in res["gaps"]} <= {r["name"] for r in ranges}
+    state = json.loads(call(base + "/api/state")[1])
+    assert state["catalog"] == {"folders": [], "films": 0}
+
+
+def test_the_catalog_names_the_films_that_would_improve_a_range(server, project):
+    base, session = server
+    name, cells = _range_cells(session, MATCH)
+    # A strong red: far from every cell of the grey gradient the target is.
+    far = np.tile(np.array([50.0, 80.0, 60.0], dtype=np.float32), (3, cells.shape[1] // 3))
+    _catalog(project, session, {"fits.mp4": cells, "far.mp4": far, "film.mp4": cells})
+    assert json.loads(call(base + "/api/state")[1])["catalog"]["films"] == 3
+
+    status, body = call(base + "/api/catalog/candidates", {**MATCH, "range": name})
+    res = json.loads(body)
+    assert status == 200, res
+    assert res["range"] == name and res["cells"] == len(cells) and res["searched"] == 3
+    # film.mp4 is the library's Film, which the mosaic uses: it adds nothing new.
+    assert [f["name"] for f in res["films"]] == ["fits.mp4"]
+    fits = res["films"][0]
+    assert fits["value"] > 0 and fits["after"] < fits["before"] and fits["library"] is None
+
+
+def test_a_switched_off_library_film_is_a_candidate(films):
+    base, session = films
+    project = session.config_path.parent
+    name, cells = _range_cells(session, MATCH)
+    _catalog(project, session, {"film.mp4": cells})
+    # Only Second in the mosaic: Film, the same file as film.mp4, is switched off.
+    body = {**MATCH, "range": name, "films": {"film": False}}
+    status, res = call(base + "/api/catalog/candidates", body)
+    found = json.loads(res)["films"]
+    assert status == 200 and [(f["name"], f["library"]) for f in found] == [("film.mp4", "film")]
+    body["films"] = {"film": True}
+    assert json.loads(call(base + "/api/catalog/candidates", body)[1])["films"] == []
+
+
+def test_one_catalog_search_at_a_time_and_a_range_is_checked(server, project):
+    base, session = server
+    name, cells = _range_cells(session, MATCH)
+    _catalog(project, session, {"fits.mp4": cells})
+    assert session._catalog_lock.acquire()
+    try:
+        status, body = call(base + "/api/catalog/candidates", {**MATCH, "range": name})
+        assert status == 409 and b"running already" in body
+    finally:
+        session._catalog_lock.release()
+    assert call(base + "/api/catalog/candidates", {**MATCH, "range": "no such"})[0] == 400
+    assert call(base + "/api/catalog/candidates", MATCH)[0] == 400

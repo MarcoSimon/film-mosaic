@@ -260,6 +260,16 @@ copied into that folder and never overwrites another image there. After each cha
 of the whole wallpaper, both coverage heatmaps, the missing colour ranges and the
 summary numbers (tiles used, max uses, mean/median/95 % ΔE, best possible ΔE).
 
+Below the missing colour ranges, folded away, are the target's other colour
+ranges, with the ΔE the mosaic reaches there and how often their tiles repeat.
+Once `mosaic catalog` has sampled a folder of films, a click on any range lists
+the catalog films that would make it better, best first: the same estimate as
+`mosaic catalog --match`, for the mosaic the page shows, its switched-off films
+included: *Switch on* puts one into the mosaic like its box under Films (unsaved
+until you Save) and searches the range again. The page stays locked while the search runs (usually well under a
+second), so clicks cannot pile up searches, and the server refuses a second one
+meanwhile. Catalog folders added to `config.yaml` count without a restart.
+
 The filter controls recount from `tiles.csv` how many tiles each threshold keeps
 or rejects per film, with samples of the rejected and newly kept tiles: up to
 eight per reason, the tiles the new values move first, taken from the films in
@@ -410,12 +420,28 @@ tried again until its file changes. An interrupted run keeps every film it has
 finished.
 
 Without `--match` the list is `profile`'s, estimated from the samples and ranked
-with `--range`. `--match` ranks the films for the project's target like `scout`
-(`--target` for another image), by the ΔE they gain over its poorly covered
-cells, `--range` limiting those to some colour ranges; a film that improves none
-of them is left out, and if none does, it says so. Films already in the
-library are marked `(in the library)`. Add the films that help to `sources` and
-run `extract`, `prepare` and `index` as for any film.
+with `--range`. `--match` asks what each film would add to the project's mosaic
+(`--target` for another image), over the cells of the colour ranges named with
+`--range`, or all of them:
+
+```
+The Beyond (2018) HD.mp4        287 cells better   ΔE  25 →  18   2 of 59 samples · 1:32 h
+    light blue 369
+```
+
+A sample counts for a cell when it is at least 5 ΔE better than the tile the
+mosaic places there *now*, after the repetition rules. That covers both cases:
+colours the library lacks, and colours it has but too few tiles of, so the
+rules (`max_uses_per_tile`, `min_distance_cells`) leave cells with worse tiles,
+where more films also mean more variety. A film counts for no more cells than
+its matching samples could fill: each stands for the library's mean tiles per
+film divided by its usable samples, used at most `max_uses_per_tile` times. The
+second line names the colour ranges of the cells it reaches. Films the mosaic
+uses already are left out; a film of the library that is switched off is
+listed and marked, since switching it on is all it takes. Add the other films
+that help to `sources` and run `extract`, `prepare` and `index` as for any film.
+
+The settings page does the same on a click: see [Tuning the settings](#tuning-the-settings).
 
 How many samples are enough: a colour that fills 5 % of a film is found by 60
 samples 95 times in 100, one that fills 1 % only about half the time. 60 serve to

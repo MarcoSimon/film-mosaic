@@ -10,9 +10,10 @@ than an entry holds, or settings that change the samples (grid, tile shape, crop
 and filters). Each entry is written on its own and renamed into place, so an
 interrupted run keeps what it has done.
 
-The stored samples then answer both questions without opening a film again:
-``profile``'s colour ranges per film, and with ``--match`` ``scout``'s gain over
-the poorly covered cells of the project's target, through ``scout.compare``.
+The stored samples then answer two questions without opening a film again:
+``profile``'s colour ranges per film, and ``candidates``: which films would make
+cells of a target better than the mosaic fills them now (``--match``, and the
+settings page on a click on a colour range).
 """
 
 from __future__ import annotations
@@ -21,20 +22,25 @@ import hashlib
 import json
 import os
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+from scipy.spatial import cKDTree
 from tqdm import tqdm
 
 from . import fileops
-from .config import Config, Layout, slugify
+from .config import PHOTOS_SLUG, Config, Layout, slugify
 from .index import mean_lab
+from .matching import delta_e
 from .profile import Profile, profile
-from .scout import TILE_WIDTH, Sample, Scouting, sample_film
+from .scout import MIN_GAIN, TILE_WIDTH, sample_film
 
 CATALOG_SAMPLES = 60
+# Tiles a film yields, to scale its samples to tiles while the library has no film.
+DEFAULT_TILES_PER_FILM = 1000
 VIDEO_SUFFIXES = {
     ".mp4", ".m4v", ".mkv", ".mov", ".avi", ".wmv", ".mpg", ".mpeg", ".ts", ".m2ts", ".webm",
 }  # fmt: skip
@@ -54,6 +60,7 @@ class Entry:
     seconds: float  # how long the sampling took
     error: str | None = None
     in_library: bool = False
+    library_slug: str | None = None  # the source in config.yaml that names this file
 
 
 def videos(folder: Path) -> list[tuple[str, Path]]:
@@ -177,16 +184,12 @@ def scan(cfg: Config, n: int = CATALOG_SAMPLES, update: bool = True) -> Scan:
     """
     layout = cfg.layout()
     sett = settings(cfg, layout)
-    library = {s.path for s in cfg.sources() if not s.is_photos}
     out = Scan([])
     for folder in cfg.catalog_dirs:
         store = store_dir(cfg, folder)
         if not folder.is_dir():
             out.unreachable.append(folder)
-            for f in sorted(store.glob("*.npz")) if store.is_dir() else []:
-                got = None if f.name.endswith(".part.npz") else read_entry(f, folder)
-                if got is not None:
-                    out.entries.append(got[1])
+            out.entries += stored(cfg, folder)
             continue
         keep = set()
         for name, path in tqdm(videos(folder), desc=f"catalog {folder.name[:30]}", unit="film"):
@@ -207,9 +210,33 @@ def scan(cfg: Config, n: int = CATALOG_SAMPLES, update: bool = True) -> Scan:
         for f in store.glob("*.npz") if store.is_dir() else []:
             if f.name not in keep:
                 f.unlink()
-    for e in out.entries:
-        e.in_library = e.path.resolve() in library
+    _mark_library(cfg, out.entries)
     return out
+
+
+def stored(cfg: Config, folder: Path) -> list[Entry]:
+    """The entries the catalog holds for a folder, without looking at the folder."""
+    store = store_dir(cfg, folder)
+    out = []
+    for f in sorted(store.glob("*.npz")) if store.is_dir() else []:
+        got = None if f.name.endswith(".part.npz") else read_entry(f, folder)
+        if got is not None:
+            out.append(got[1])
+    return out
+
+
+def load(cfg: Config) -> list[Entry]:
+    """Every entry of every catalog folder, read only: nothing sampled or deleted."""
+    entries = [e for folder in cfg.catalog_dirs for e in stored(cfg, folder)]
+    _mark_library(cfg, entries)
+    return entries
+
+
+def _mark_library(cfg: Config, entries: list[Entry]) -> None:
+    library = {s.path: s.slug for s in cfg.sources() if not s.is_photos}
+    for e in entries:
+        e.library_slug = library.get(e.path.resolve())
+        e.in_library = e.library_slug is not None
 
 
 def to_profile(e: Entry) -> Profile:
@@ -219,10 +246,142 @@ def to_profile(e: Entry) -> Profile:
     return profile(e.name, e.mean_lab, estimate=True, note=note)
 
 
-def to_scouting(e: Entry) -> Scouting:
-    """The entry as ``scout`` would have sampled it, for ``scout.compare``."""
-    samples = [Sample(float(t), None, "", f) for t, f in zip(e.times, e.features, strict=True)]
-    r = Scouting(Path(e.name), e.duration, samples, e.seconds, error=e.error, taken=e.taken)
-    if not e.error and not samples:
-        r.error = "no usable samples"
-    return r
+@dataclass
+class Pool:
+    """The samples of every usable entry in one array, for ``candidates``."""
+
+    entries: list[Entry]  # films with usable samples of the current grid
+    features: np.ndarray  # (n, grid*grid*3)
+    film: np.ndarray  # (n,) position in ``entries``
+    tree: cKDTree  # over each sample's mean colour, the raster's mean Lab
+    other_grid: int = 0  # entries sampled for another index.grid: sample them again
+
+
+def pool(entries: list[Entry], grid: int) -> Pool:
+    dim = 3 * grid * grid
+    films = [e for e in entries if not e.error and len(e.features)]
+    usable = [e for e in films if e.features.shape[1] == dim]
+    features = (
+        np.concatenate([e.features for e in usable]).astype(np.float32)
+        if usable
+        else np.zeros((0, dim), np.float32)
+    )
+    film = np.repeat(np.arange(len(usable)), [len(e.features) for e in usable])
+    tree = cKDTree(features.reshape(-1, grid * grid, 3).mean(axis=1))
+    return Pool(usable, features, film, tree, len(films) - len(usable))
+
+
+@dataclass
+class Candidate:
+    entry: Entry
+    value: int  # cells it would make better, at most what its matching samples yield
+    cells: np.ndarray  # positions (in the cells given) of every cell a sample improves
+    samples: int  # its samples that improve at least one cell
+    before: float  # mean ΔE the mosaic places in ``cells`` now
+    after: float  # mean ΔE of the film's best sample there
+
+
+def candidates(
+    p: Pool,
+    cells: np.ndarray,
+    current: np.ndarray,
+    max_uses: int | None,
+    tiles_per_film: float,
+    chunk: int = 32,
+) -> list[Candidate]:
+    """The films whose samples beat what the mosaic places in these cells, best first.
+
+    ``cells`` are target features (m, grid*grid*3), ``current`` the ΔE the mosaic
+    has there now, after the repetition rules. A sample improves a cell when it is
+    at least ``scout.MIN_GAIN`` better. A film's value is the number of cells its
+    samples improve, but no more than its matching samples can fill: each stands
+    for ``tiles_per_film / usable samples`` tiles, used at most ``max_uses`` times.
+
+    ΔE is a mean of distances over the raster, so it is never below the distance
+    of the raster means: a KD tree over those finds every sample that can be close
+    enough, and ΔE is computed for those alone.
+    """
+    m = len(cells)
+    radius = np.asarray(current, dtype=np.float64) - MIN_GAIN
+    todo = np.nonzero(radius > 0)[0]
+    if not len(p.entries) or not len(todo):
+        return []
+    means = cells.reshape(m, -1, 3).mean(axis=1)
+    keys, dists, hits = [], [], []
+    for start in range(0, len(todo), chunk):
+        idx = todo[start : start + chunk]
+        near = p.tree.query_ball_point(means[idx], radius[idx])
+        sizes = [len(n) for n in near]
+        if not sum(sizes):
+            continue
+        ci = np.repeat(idx, sizes)
+        si = np.concatenate([np.asarray(n, dtype=np.int64) for n in near if n])
+        d = delta_e(cells[ci], p.features[si])
+        keep = d <= radius[ci]
+        ci, si, d = ci[keep], si[keep], d[keep]
+        if not len(ci):
+            continue
+        hits.append(si)
+        # The best sample of each film for each cell: one row per (film, cell).
+        key = p.film[si].astype(np.int64) * m + ci
+        order = np.lexsort((d, key))
+        key, d = key[order], d[order]
+        first = np.r_[True, key[1:] != key[:-1]]
+        keys.append(key[first])
+        dists.append(d[first])
+    if not keys:
+        return []
+    key, d = np.concatenate(keys), np.concatenate(dists)
+    film, cell = key // m, key % m
+    n = len(p.entries)
+    improved = np.bincount(film, minlength=n)
+    samples = np.bincount(p.film[np.unique(np.concatenate(hits))], minlength=n)
+    before = np.bincount(film, weights=np.asarray(current)[cell], minlength=n)
+    after = np.bincount(film, weights=d, minlength=n)
+    out = []
+    for f in np.nonzero(improved)[0]:
+        e = p.entries[f]
+        value = int(improved[f])
+        if max_uses is not None:
+            tiles = samples[f] * tiles_per_film / len(e.features)
+            value = min(value, max(1, round(max_uses * tiles)))
+        out.append(
+            Candidate(
+                e,
+                value,
+                cell[film == f],
+                int(samples[f]),
+                float(before[f] / improved[f]),
+                float(after[f] / improved[f]),
+            )  # fmt: skip
+        )
+    out.sort(key=lambda c: (-c.value, c.after - c.before, c.entry.name))
+    return out
+
+
+def tiles_per_film(slugs: list[str]) -> float:
+    """Mean tiles of the library's films (the photos left out), to scale samples."""
+    counts = [n for slug, n in Counter(slugs).items() if slug != PHOTOS_SLUG]
+    return float(np.mean(counts)) if counts else float(DEFAULT_TILES_PER_FILM)
+
+
+def report_candidates(found: list[Candidate], names: list[str], top: int) -> str:
+    """One line per film, best first, and the colour ranges its cells belong to."""
+    width = max((len(c.entry.name) for c in found), default=0) + 2
+    lines = []
+    for c in found:
+        note = "   (in the library, switched off)" if c.entry.in_library else ""
+        lines.append(
+            f"{c.entry.name:<{width}}{c.value:>6,} cells better   ΔE {c.before:3.0f} → "
+            f"{c.after:3.0f}   {c.samples} of {len(c.entry.features)} samples · "
+            f"{_hours(c.entry.duration)}{note}"
+        )
+        ranges = Counter(names[i] for i in c.cells).most_common()
+        shown = " · ".join(f"{n} {k}" for n, k in ranges[:top])
+        lines.append(f"    {shown}{' · …' if len(ranges) > top else ''}")
+    return "\n".join(lines)
+
+
+def _hours(seconds: float) -> str:
+    h, m = divmod(round(seconds / 60), 60)
+    return f"{h}:{m:02d} h"
