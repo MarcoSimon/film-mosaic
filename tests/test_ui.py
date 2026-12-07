@@ -12,6 +12,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import imagehash
@@ -144,6 +145,18 @@ def call(url, body=None, headers=None, ctype="application/json"):
 
 MATCH = {"target": "target.jpg", "max_uses_per_tile": 8, "min_distance_cells": 2,
          "candidates": 16, "tint": 0.1, "seed": 1}  # fmt: skip
+
+
+def test_page_carries_its_icon(server):
+    """The tab icon is inline, so it needs no route; it must stay a valid SVG."""
+    base, _ = server
+    status, page = call(base + "/")
+    assert status == 200
+    href = re.search(r'<link rel="icon" type="image/svg\+xml" href="([^"]+)"', page.decode())
+    assert href and href[1].startswith("data:image/svg+xml,")
+    svg = urllib.parse.unquote(href[1].removeprefix("data:image/svg+xml,"))
+    root = ET.fromstring(svg)
+    assert root.tag == "{http://www.w3.org/2000/svg}svg" and root.get("viewBox") == "0 0 32 32"
 
 
 def test_match_returns_summary_and_images(server):
